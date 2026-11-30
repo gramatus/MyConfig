@@ -5,6 +5,7 @@
   },
   "extraKnownMarketplaces": {},
   "theme": "auto",
+  "editorMode": "vim",
   "remoteControlAtStartup": false,
   "autoUpdatesChannel": "stable",
   "permissions": {
