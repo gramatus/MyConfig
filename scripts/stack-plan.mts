@@ -4703,12 +4703,19 @@ const verifyRebase = () => {
   const colour = colourOn(process.stdout) ? '--color=always' : '--no-color';
   const runs = parseRuns(readHeader(CUT_RUNS_PREFIX) ?? '');
   const rangeArgsList = runs.length
-    ? runs.map(({ oldStart, oldEnd, newFrom: runFrom, top }) => [
-        'range-diff',
-        colour,
-        `${oldStart}..${oldEnd}`,
-        `${tipOf(runFrom)}..${tipOf(top)}`,
-      ])
+    ? runs.flatMap(({ oldStart, oldEnd, newFrom: runFrom, top }) => {
+        const [newStart, newEnd] = [tipOf(runFrom), tipOf(top)];
+        // git range-diff rejects X..X, and a run empty on both sides has nothing to pair.
+        if (tipOf(oldStart) === tipOf(oldEnd) && newStart === newEnd) return [];
+        return [
+          [
+            'range-diff',
+            colour,
+            `${oldStart}..${oldEnd}`,
+            `${newStart}..${newEnd}`,
+          ],
+        ];
+      })
     : [['range-diff', colour, `${oldFrom}..${recorded}`, `${newFrom}..${wip}`]];
   const statArgs = ['diff', '--stat', recorded, wip];
   const entries = rangeArgsList.flatMap((args) =>
