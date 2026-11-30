@@ -261,7 +261,8 @@ DEFERRED_INSTALLS='
       && out=$(mktemp) && wget -q -O"$out" https://cli.github.com/packages/githubcli-archive-keyring.gpg \
       && cat "$out" | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg > /dev/null \
       && sudo chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
-      && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list > /dev/null \
+      && printf "Types: deb\nURIs: https://cli.github.com/packages\nSuites: stable\nComponents: main\nArchitectures: %s\nSigned-By: /etc/apt/keyrings/githubcli-archive-keyring.gpg\n" "$(dpkg --print-architecture)" | sudo tee /etc/apt/sources.list.d/github-cli.sources > /dev/null \
+      && sudo rm -f /etc/apt/sources.list.d/github-cli.list \
       && sudo apt-get update -qq \
       && sudo apt-get install -y -qq -o DPkg::Lock::Timeout=-1 gh
 
