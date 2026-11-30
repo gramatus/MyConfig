@@ -716,12 +716,7 @@ require('lazy').setup({
         -- rust_analyzer = {},
         -- ... etc. See `:help lspconfig-all` for a list of all the pre-configured LSPs
         --
-        -- Some languages (like typescript) have entire language plugins that can be useful:
-        --    https://github.com/pmizio/typescript-tools.nvim
-        --
-        -- But for many setups, the LSP (`ts_ls`) will work just fine
-        -- ts_ls = {},
-        --
+        -- TypeScript uses lspconfig's `tsc` config, enabled below rather than through Mason.
 
         lua_ls = {
           -- cmd = {...},
@@ -767,12 +762,11 @@ require('lazy').setup({
           end,
         },
       }
+
+      -- TypeScript 7's native server; lspconfig's `tsc` config needs a tsc 7+ in node_modules/.bin or on $PATH.
+      vim.lsp.config('tsc', { capabilities = capabilities })
+      vim.lsp.enable 'tsc'
     end,
-  },
-  {
-    'pmizio/typescript-tools.nvim',
-    dependencies = { 'nvim-lua/plenary.nvim', 'neovim/nvim-lspconfig' },
-    opts = {},
   },
   { -- Show function signature help as you type
     'ray-x/lsp_signature.nvim',
