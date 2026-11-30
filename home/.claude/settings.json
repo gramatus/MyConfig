@@ -8,6 +8,7 @@
   "editorMode": "vim",
   "remoteControlAtStartup": false,
   "autoUpdatesChannel": "stable",
+  "idleCompaction": false,
   "permissions": {
     "allow": [
       "Bash(git notes --ref=target show:*)",
