@@ -4670,6 +4670,13 @@ const stopsFor = (
   return { branches: planned.stops.branches, commits };
 };
 
+// The old and new fork as a cut line would hold them, or '' when the rebase kept the stack on the same fork.
+const movedFork = (recorded: string, wip: string) => {
+  const oldFork = git('merge-base', base, recorded).trim();
+  const newFork = forkOf(wip);
+  return oldFork === newFork ? '' : `${oldFork} ${newFork}`;
+};
+
 // A pure reorder keeps the tip's tree and every patch, so any difference here is worth reading.
 const verifyRebase = () => {
   const wip = currentBranch();
@@ -4680,9 +4687,16 @@ const verifyRebase = () => {
   const short = yellow(recorded.slice(0, 10));
   heading('Verify');
 
+  const syncLine = readHeader(SYNC_PREFIX);
+  const takenLine = readHeader(FROM_COPY_PREFIX);
+  // A rebase by hand onto a newer base is a cut that drops no branch, so it is checked as one.
+  const handFork =
+    readHeader(CUT_PREFIX) || syncLine || takenLine
+      ? ''
+      : movedFork(recorded, wip);
   // After a cut, the old range starts at the cut tip and the new one at the base the rest moved onto.
   const [cutTip, newBase, ...branchesCutByCut] = words(
-    readHeader(CUT_PREFIX) ?? '',
+    readHeader(CUT_PREFIX) ?? handFork,
   );
   const [
     syncOnto,
@@ -4691,8 +4705,7 @@ const verifyRebase = () => {
     syncOrigin,
     syncTop,
     ...branchesCutBySync
-  ] = words(readHeader(SYNC_PREFIX) ?? '');
-  const takenLine = readHeader(FROM_COPY_PREFIX);
+  ] = words(syncLine ?? '');
   const taken = takenLine ? parseTakenRecord(takenLine) : undefined;
   const baseMoved = Boolean(cutTip || syncOnto);
   const oldFrom = syncFork ?? cutTip ?? taken?.start ?? base;
@@ -4935,6 +4948,10 @@ const verifyRebase = () => {
   }
 
   console.log('');
+  if (handFork)
+    console.log(
+      `The stack moved from ${yellow(cutTip.slice(0, 10))} onto ${yellow(newBase.slice(0, 10))}, so the tree cannot match the pre-rebase tip:`,
+    );
   // A cut or sync moves the rest onto a base that has changed, so the tree cannot match; the net change above it still must.
   const syncRuns = parseRuns(readHeader(SYNC_RUNS_PREFIX) ?? '');
   const syncedOk = () => {

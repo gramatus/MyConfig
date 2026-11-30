@@ -116,6 +116,47 @@ test('verify reports a commit the rebase dropped', (t) => {
   );
 });
 
+/** Records the pre-rebase tip, lands a commit on main, then replays wip's stack onto it as a rebase by hand would. */
+const rebaseOntoMovedMain = (repo: Repo, files: Record<string, string>) => {
+  const prepare = repo.stackPlan('prepare');
+  assert.equal(prepare.status, 0, output(prepare));
+  const oldFork = repo.git('merge-base', 'main', 'wip').trim();
+  repo.git('checkout', '-q', 'main');
+  repo.commit('landed elsewhere', files);
+  repo.git('checkout', '-q', 'wip');
+  repo.git('rebase', '-q', '--onto', 'main', oldFork);
+};
+
+test('verify passes a rebase by hand onto a main that moved, where the tree differs only by what main gained', (t) => {
+  const { repo } = twoWaiting(t);
+  rebaseOntoMovedMain(repo, { 'upstream.txt': 'upstream\n' });
+
+  const run = verified(repo);
+
+  assert.equal(run.status, 0, output(run));
+  assert.match(
+    output(run),
+    /4 unchanged · 0 context only · 0 changed · 0 dropped · 0 added/,
+  );
+  assert.doesNotMatch(output(run), /tree differs from the pre-rebase tip/);
+  assert.match(output(run), /the tip tree is unchanged, except 1 file where/);
+});
+
+test('verify reports a rebase by hand onto a moved main that lost part of a change in a file main did not touch', (t) => {
+  const { repo } = twoWaiting(t);
+  rebaseOntoMovedMain(repo, { 'upstream.txt': 'upstream\n' });
+  repo.commit('lose second', { 'second.txt': 'lost\n' });
+  repo.git('reset', '-q', '--soft', 'HEAD~2');
+  repo.git('commit', '-q', '-m', 'edit second');
+
+  const run = verified(repo);
+
+  assert.match(
+    output(run),
+    /differs on \w+, and these files end differently:\n\s+second\.txt/,
+  );
+});
+
 /** A note naming `p1` on `p1`'s own commit, as a finished move leaves it, and one on a commit still waiting on wip. */
 const placedAndWaiting = (t: TestContext) => {
   const { repo, first } = twoWaiting(t);
