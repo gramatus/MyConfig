@@ -242,7 +242,7 @@ fi
 echo "############### Installing PrettierDaemon ###############"
 npm install -g --silent @fsouza/prettierd
 
-echo "############### Deferring heavy installs to background (gh, tmux, lazy.nvim) ###############"
+echo "############### Heavy installs: gh, tmux, lazy.nvim (background in Codespaces) ###############"
 # These three are the slow tail of install.sh (~57s combined) and none are
 # needed for the codespace to be usable: GitHub CLI, the tmux source build
 # (3.6a isn't packaged for bookworm), and the lazy.nvim plugin/treesitter sync
@@ -252,7 +252,7 @@ echo "############### Deferring heavy installs to background (gh, tmux, lazy.nvi
 # All foreground apt work is finished by this point, so the background apt runs
 # below own the dpkg lock; Lock::Timeout=-1 is kept as belt-and-suspenders.
 # Progress / errors: tail -f /tmp/dotfiles-deferred.log
-setsid bash -c '
+DEFERRED_INSTALLS='
     export DEBIAN_FRONTEND=noninteractive
 
     echo "=== Installing GitHub CLI ==="
@@ -293,9 +293,15 @@ setsid bash -c '
     nvim --headless "+Lazy! sync" +qa
 
     echo "=== Deferred install finished ==="
-' < /dev/null > /tmp/dotfiles-deferred.log 2>&1 &
-disown 2>/dev/null || true
-echo "  -> gh, tmux and lazy.nvim are setting up in the background (log: /tmp/dotfiles-deferred.log)"
+'
+# Outside Codespaces sudo needs a password, which a detached session cannot read.
+if [ "$CODESPACES" = "true" ]; then
+    setsid bash -c "$DEFERRED_INSTALLS" < /dev/null > /tmp/dotfiles-deferred.log 2>&1 &
+    disown 2>/dev/null || true
+    echo "  -> gh, tmux and lazy.nvim are setting up in the background (log: /tmp/dotfiles-deferred.log)"
+else
+    bash -c "$DEFERRED_INSTALLS"
+fi
 
 echo "############### Checking for Nerd Font ###############"
 # Check if a Nerd Font is configured (heuristic: look for common nerd font names in terminal)
