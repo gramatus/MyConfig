@@ -1,0 +1,13 @@
+{
+  "handoff": {
+    "budgets": {
+      "claude": {
+        "models": {
+          "claude-opus-5-5": {
+            "sizes": [1000000]
+          }
+        }
+      }
+    }
+  }
+}
