@@ -1,3 +1,4 @@
+-- Not loaded: install.sh links ~/.config/nvim to .config/nvim.kickstart, the live config.
 require('telescope').setup {
     file_ignore_patterns = { "^./.git/" },
 }

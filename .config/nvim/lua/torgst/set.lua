@@ -1,3 +1,4 @@
+-- Not loaded: install.sh links ~/.config/nvim to .config/nvim.kickstart, the live config.
 -- :help 'guicursor'
 vim.opt.guicursor = "n-v-c:block,\z
 i-ci-ve:ver25,\z

@@ -73,6 +73,10 @@ Files that `install.sh` symlinks into `$HOME`, laid out under the path they get 
 
 This exists to keep user-level config out of `.claude/` at the repo root. A shared agent harness takes that directory over: it replaces `settings.json`, `hooks/`, `agents/`, `commands/` and `rules/` with symlinks into its own gitignored checkout. Anything personal left there is either overwritten or blocks the link. Put user-level Claude config in `home/.claude/`, and let `.claude/` belong entirely to whatever harness the repo uses.
 
+# Neovim
+
+The live Neovim config is `.config/nvim.kickstart`. `install.sh` symlinks it to `~/.config/nvim`, so edit keymaps and plugins there. `.config/nvim` i an older config that Neovim never loads. `primeconfig/nvim` is just the config I originally copied. Each of their Lua files starts with a comment that says so.
+
 # primeconfig
 
 This directory contains a Neovim configuration based on [ThePrimeagen's init.lua](https://github.com/ThePrimeagen/init.lua), kept here as a reference and starting point.

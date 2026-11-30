@@ -1,3 +1,4 @@
+-- Not loaded: install.sh links ~/.config/nvim to .config/nvim.kickstart, the live config.
 if vim.g.vscode then
   -- VSCode extension
 else

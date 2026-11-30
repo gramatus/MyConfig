@@ -1,3 +1,4 @@
+-- Not loaded: install.sh links ~/.config/nvim to .config/nvim.kickstart, the live config.
 vim.g.mapleader = " "
 if vim.g.vscode then
     vim.keymap.set('n', '<leader>pv', "<Cmd>call VSCodeNotify('workbench.action.files.openFile')<CR>")

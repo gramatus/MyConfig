@@ -1,3 +1,4 @@
+-- Not loaded: install.sh links ~/.config/nvim to .config/nvim.kickstart, the live config.
 -- Disable LSP as I am currently using NVIM only for VSCode (+ git rebase), and this config is outdated
 if true then
     -- VSCode extension

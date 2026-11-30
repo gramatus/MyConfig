@@ -1,3 +1,4 @@
+-- Not loaded: install.sh links ~/.config/nvim to .config/nvim.kickstart, the live config.
 --print("Humm")
 --require('rose-pine').setup({
 --	-- Change specific vim highlight groups
