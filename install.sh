@@ -245,7 +245,7 @@ npm install -g --silent @fsouza/prettierd
 echo "############### Heavy installs: gh, tmux, lazy.nvim (background in Codespaces) ###############"
 # These three are the slow tail of install.sh (~57s combined) and none are
 # needed for the codespace to be usable: GitHub CLI, the tmux source build
-# (3.6a isn't packaged for bookworm), and the lazy.nvim plugin/treesitter sync
+# (Debian lags the latest release), and the lazy.nvim plugin/treesitter sync
 # (which also auto-runs on first nvim launch). Run them in one detached session
 # (setsid) so they survive install.sh exiting — install.sh now returns as soon
 # as the essential symlinks + tools above are done, instead of ~57s later.
