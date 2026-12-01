@@ -195,6 +195,33 @@ test('extractable blocks a branch that needs __ branches whose copies sit in sep
   assert.deepEqual(chainNames(result), []);
 });
 
+test('extractable chains a branch onto __ branches whose copies sit in one stack, though nothing in the text links them', (t) => {
+  const repo = makeRepo(t);
+  buildStack(repo, [
+    { branch: '__a', subject: 'add a', files: { 'a.txt': 'a\n' } },
+    { branch: '__b', subject: 'add b', files: { 'b.txt': 'b\n' } },
+    {
+      branch: 'p1',
+      subject: 'edit a and b',
+      files: { 'a.txt': 'a\np1\n', 'b.txt': 'b\np1\n' },
+    },
+  ]);
+  // The need puts b's copy on a's copy; clearing it leaves the copy there.
+  assert.equal(repo.stackPlan('needs', '__b', '__a', '-b', 'main').status, 0);
+  const extract = repo.stackPlan('extract', '--apply', '-b', 'main');
+  assert.equal(extract.status, 0, output(extract));
+  assert.equal(
+    repo.stackPlan('needs', '__b', '--clear', '-b', 'main').status,
+    0,
+  );
+  assert.equal(repo.git('merge-base', 'a', 'b').trim(), tip(repo, 'a'));
+
+  const result = report(repo);
+
+  assert.deepEqual(result.blocked, []);
+  assert.deepEqual(chainNames(result), [['__a', '__b', 'p1']]);
+});
+
 test('extractable counts a __ branch as already marked, and chains a branch that needs it onto it', (t) => {
   const repo = makeRepo(t);
   buildStack(repo, [

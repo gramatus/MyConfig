@@ -2356,6 +2356,17 @@ const chainForkOf = (
   return { fork: chainTip, on: found.on };
 };
 
+// A __ branch whose copy sits on a lower __ branch's copy needs that branch, since extract keeps the copy there.
+const copyNeeds = (branch: string, branches: string[]) => {
+  const copy = extractedNameOf(branch);
+  if (!isExtractSource(branch) || !branchExists(copy)) return [];
+  const sourcesBelow = branches
+    .slice(0, branches.indexOf(branch))
+    .filter(isExtractSource);
+  const { on } = extractedForkOf(copy, sourcesBelow.map(extractedNameOf));
+  return sourcesBelow.filter((source) => extractedNameOf(source) === on);
+};
+
 const replaysOf = (commits: Commit[]): Replay[] =>
   commits.map((commit) => ({ commit, fold: false }));
 
@@ -2384,7 +2395,10 @@ const standaloneGroup = (
   // A declared need brings its own declared needs along, since a text conflict would not show those either.
   let group = [branch];
   for (let i = 0; i < group.length; i++) {
-    const needs = declaredNeeds(group[i], branches);
+    const needs = [
+      ...declaredNeeds(group[i], branches),
+      ...copyNeeds(group[i], branches),
+    ];
     const above = needs.filter(
       (need) => branches.indexOf(need) > branches.indexOf(group[i]),
     );
@@ -2406,7 +2420,7 @@ const standaloneGroup = (
       };
     group.push(...needs.filter((need) => !group.includes(need)));
   }
-  const directNeeds = [...declared];
+  const directNeeds = [...declared, ...copyNeeds(branch, branches)];
   const replaysClean = (members: string[]) =>
     !simulateRebase(
       replaysOf(commitsOfBranches(stack, members)),
