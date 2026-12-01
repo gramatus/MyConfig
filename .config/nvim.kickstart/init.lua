@@ -177,14 +177,12 @@ vim.keymap.set('n', '<Esc>', '<cmd>nohlsearch<CR>')
 vim.keymap.set('n', '<leader>q', vim.diagnostic.setloclist, { desc = 'Open diagnostic [Q]uickfix list' })
 
 -- TMUX keymaps
-vim.keymap.set(
-  'n',
-  '<leader>tr',
-  '<Cmd>call jobstart("tmux send-keys -t bottom-left node Space '
-    .. string.gsub(string.gsub(vim.api.nvim_buf_get_name(0), '.ts', '.js'), '/src/', '/dist/')
-    .. ' Enter")<CR>',
-  { desc = '[T]rigger code [R]un' }
-)
+vim.keymap.set('n', '<leader>tr', function()
+  require('conform').format { async = false, lsp_format = 'fallback' }
+  vim.cmd 'write'
+  local js = vim.api.nvim_buf_get_name(0):gsub('%.ts$', '.js'):gsub('/src/', '/dist/')
+  vim.fn.jobstart { 'tmux', 'send-keys', '-t', 'bottom-left', 'node ' .. vim.fn.shellescape(js), 'Enter' }
+end, { desc = '[T]rigger code [R]un' })
 -- Format with Ctrl+k, Ctrl+d (uses conform.nvim)
 vim.keymap.set('n', '<C-k><C-d>', function()
   require('conform').format { async = true, lsp_format = 'fallback' }
