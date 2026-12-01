@@ -2200,6 +2200,7 @@ const supersededLine = (sha: string, source: string) =>
 type OriginCommands = {
   gone: string;
   newWork: (remote: string, fastForward: boolean) => string;
+  sameFiles: (remote: string) => string;
 };
 
 /** How a branch differs from its origin copy, and the command that brings them together; undefined where they match or origin has none. */
@@ -2232,6 +2233,13 @@ const originState = (
       ? [`${countOf(onlyOrigin, 'commit')} only on ${remote}`]
       : []),
   ];
+  // Both sides made the same rebase, as when GitHub's Update branch ran too, so a force push would only rerun CI.
+  if (onlyOrigin && treeOf(branch) === treeOf(remote))
+    return {
+      parts: [...parts, `same files as ${remote}`],
+      command: commands.sameFiles(remote),
+      first: true,
+    };
   // Origin commits matching a local one by patch-id were only rewritten here, by a rebase.
   const localIds = onlyOrigin
     ? new Set(patchIdsIn(`${remote}..${branch}`).values())
@@ -2550,6 +2558,7 @@ const copyOriginCommands = (extracted: string): OriginCommands => ({
     fastForward
       ? `git branch -f ${extracted} ${remote}`
       : `compare by hand: git range-diff ${remote}...${extracted}`,
+  sameFiles: (remote) => `git branch -f ${extracted} ${remote}`,
 });
 
 const ownCommitsWithSourceVersions = (
@@ -2941,7 +2950,10 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
         const dropped = superseded.size
           ? `, ${countOf(superseded.size, 'commit')} dropped as ${source} holds ${superseded.size === 1 ? 'it' : 'them'} in other commits`
           : '';
-        const pushed = remoteOf(extracted) !== undefined;
+        const remote = remoteOf(extracted);
+        // Origin may already hold the same files, as when GitHub's Update branch made the same rebase.
+        const pushed =
+          remote !== undefined && treeOf(replay.tip) !== treeOf(remote);
         good(
           `${label}  rebuilt${where}${off}${replaced}${dropped}${added ? `, ${added}` : ''}${pushed ? '; needs a force push' : ''}`,
         );
@@ -4202,6 +4214,7 @@ const exportPlan = () => {
     const origin = originState(branch, {
       gone: 'stack-plan sync',
       newWork: (remote) => syncFor(branch, remote),
+      sameFiles: (remote) => syncFor(branch, remote),
     });
     return origin
       ? `${ORIGIN_STATUS_PREFIX}${origin.parts.join(' · ')} → ${origin.command}`

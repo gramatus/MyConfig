@@ -192,6 +192,51 @@ test('extract lists no command for a copy that matches origin', (t) => {
   assert.doesNotMatch(output(run), /To bring origin in line/);
 });
 
+const asGitHub = [
+  '-c',
+  'user.name=GitHub',
+  '-c',
+  'user.email=noreply@github.com',
+];
+
+/** Origin's copy rewritten under a new committer, as GitHub's Update branch leaves it, so only the SHAs differ. */
+const rewrittenOnOrigin = (repo: Repo, copy: string, ...rewrite: string[]) => {
+  const clone = repo.cloneOrigin();
+  clone.git('checkout', '-q', copy);
+  clone.git(...asGitHub, ...rewrite);
+  clone.git('push', '-q', '--force', 'origin', copy);
+  repo.git('fetch', '-q', 'origin');
+};
+
+test("extract names taking origin's commits, not a force push, for a copy whose origin holds the same files under other SHAs", (t) => {
+  const repo = standaloneStack(t);
+  repo.addOrigin();
+  applied(repo);
+  pushed(repo, 'a');
+  rewrittenOnOrigin(repo, 'a', 'commit', '-q', '--amend', '--no-edit');
+
+  const run = applied(repo);
+
+  assert.match(output(run), /\n {2}git branch -f a origin\/a\n/);
+  assert.doesNotMatch(output(run), /force-with-lease/);
+});
+
+test("extract --rebase names taking origin's commits, not a force push, for a copy GitHub already rebased onto the same main", (t) => {
+  const repo = standaloneStack(t);
+  repo.addOrigin();
+  applied(repo);
+  pushed(repo, 'a');
+  landOnMain(repo, 'other', { 'other.txt': 'other\n' });
+  pushed(repo, 'main');
+  rewrittenOnOrigin(repo, 'a', 'rebase', '-q', 'origin/main');
+
+  const run = applied(repo, '--rebase');
+
+  assert.match(output(run), /__a → a {2}rebuilt/);
+  assert.match(output(run), /\n {2}git branch -f a origin\/a\n/);
+  assert.doesNotMatch(output(run), /force-with-lease/);
+});
+
 /** Both copies pushed, then lower squash-merged with a review fix, so no origin commit of it matches main by patch-id, and cut rebuilds upper on main. */
 const lowerSquashedWithFix = (t: TestContext) => {
   const repo = chainedStack(t);
