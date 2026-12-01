@@ -263,6 +263,44 @@ test('extract refuses a copy holding a commit the source lacks, names --from-cop
   assert.equal(tip(repo, 'a'), copyTip);
 });
 
+test('extract rebuilds a copy without a commit the stack has split, with one half moved to the lower __ branch, and names no --from-copy', (t) => {
+  const repo = makeRepo(t);
+  repo.commit('initial', { 'README.md': 'readme\n' });
+  repo.git('checkout', '-q', '-b', 'wip');
+  repo.commit('add lower', { 'lower.txt': 'lower\n' });
+  repo.git('branch', '__lower');
+  repo.commit('edit lower', { 'lower.txt': 'lower, edited\n' });
+  repo.commit('cover both', {
+    'lower.test.txt': 'covers lower\n',
+    'upper.test.txt': 'covers upper\n',
+  });
+  repo.git('branch', '__upper');
+  repo.commit('wip notes', { 'notes.txt': 'notes\n' });
+  applied(repo);
+  repo.git('checkout', '-q', '--detach', '__lower');
+  repo.commit('cover lower', { 'lower.test.txt': 'covers lower\n' });
+  repo.git('branch', '-f', '__lower', 'HEAD');
+  repo.commit('edit lower', { 'lower.txt': 'lower, edited\n' });
+  repo.commit('cover upper', { 'upper.test.txt': 'covers upper\n' });
+  repo.git('branch', '-f', '__upper', 'HEAD');
+  repo.commit('wip notes', { 'notes.txt': 'notes\n' });
+  repo.git('checkout', '-q', '-B', 'wip');
+
+  const run = applied(repo);
+
+  assert.match(
+    output(run),
+    /__upper → upper {2}rebuilt on lower, 1 commit dropped as __upper holds it in other commits, \+1 commit/,
+  );
+  assert.doesNotMatch(output(run), /--from-copy/);
+  assert.equal(tip(repo, 'upper~2'), tip(repo, 'lower'));
+  assert.equal(
+    repo.git('log', '--format=%s', 'main..upper').trim(),
+    'cover upper\nedit lower\ncover lower\nadd lower',
+  );
+  assert.equal(repo.git('show', 'upper:upper.test.txt'), 'covers upper\n');
+});
+
 test('extract rebuilds a copy on its lower copy once that lower copy has moved forward', (t) => {
   const repo = chainedStack(t);
   applied(repo);
