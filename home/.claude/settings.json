@@ -9,6 +9,7 @@
   "remoteControlAtStartup": false,
   "autoUpdatesChannel": "stable",
   "idleCompaction": false,
+  "cleanupPeriodDays": 365,
   "permissions": {
     "allow": [
       "Bash(git notes --ref=target show:*)",
