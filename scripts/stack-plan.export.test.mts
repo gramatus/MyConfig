@@ -6,6 +6,7 @@ import {
   addToLayer,
   buildStack,
   editPlan,
+  landOnMain,
   makeRepo,
   pickAbove,
   planPath,
@@ -223,6 +224,43 @@ test('export still names the rebase for a copy on an older base when its commit 
   assert.equal(
     lineAbove(repo, '__a'),
     '# mirror: a · on an old main · own commits up to date → stack-plan extract --rebase',
+  );
+});
+
+test('export says a copy on an older base conflicts with the base when main changed the same lines since', (t) => {
+  const repo = makeRepo(t);
+  buildStack(repo, [
+    { branch: '__a', subject: 'edit readme', files: { 'README.md': 'a\n' } },
+  ]);
+  run(repo, 'extract', '--apply');
+  landOnMain(repo, 'edit readme on main', { 'README.md': 'main\n' });
+
+  run(repo, 'export');
+
+  assert.equal(
+    lineAbove(repo, '__a'),
+    '# mirror: a · on an old main · conflicts with main · own commits up to date → stack-plan extract --rebase',
+  );
+});
+
+test('export leaves out how a copy differs from origin when origin only holds older versions of its commits and a rebuild comes first', (t) => {
+  const repo = makeRepo(t);
+  buildStack(repo, [
+    { branch: '__a', subject: 'add a', files: { 'a.txt': 'a\n' } },
+  ]);
+  repo.addOrigin();
+  run(repo, 'extract', '--apply');
+  repo.git('push', '-q', 'origin', 'a');
+  repo.git('fetch', '-q', 'origin');
+  landOnMain(repo, 'first on main', { 'first.txt': 'first\n' });
+  run(repo, 'extract', '--apply', '--rebase');
+  landOnMain(repo, 'second on main', { 'second.txt': 'second\n' });
+
+  run(repo, 'export');
+
+  assert.equal(
+    lineAbove(repo, '__a'),
+    '# mirror: a · no PR · on an old main · own commits up to date → stack-plan extract --rebase',
   );
 });
 

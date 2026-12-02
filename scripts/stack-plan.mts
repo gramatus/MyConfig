@@ -2667,9 +2667,25 @@ const mirrorStatus = (
   }
   const onOldBase =
     on === undefined && !landedTip && !chained && fork !== tipOf(base);
+  // GitHub's mergeability check: the copy merged into the base's tip.
+  const conflictsWithBase =
+    onOldBase && !mergeTree(fork, tipOf(base), extracted).ok;
   const stale =
     landedTip !== undefined || chained !== undefined || onOldCopy || onOldBase;
   const origin = originState(extracted, copyOriginCommands(extracted), true);
+  // Origin's new work comes into the copy first, the copy's into the source next, and a push goes last.
+  const command = origin?.first
+    ? origin.command
+    : unpaired.length && !held
+      ? `stack-plan extract --from-copy ${source}`
+      : missing.length || extraCount || landedTip || chained || onOldCopy
+        ? 'stack-plan extract'
+        : onOldBase
+          ? 'stack-plan extract --rebase'
+          : origin?.command;
+  // A rebuild's --apply prints the push, so origin's counts only matter where origin holds new work or its push is the command.
+  const originParts =
+    origin && (origin.first || command === origin.command) ? origin.parts : [];
   const parts = [
     extracted,
     ...(pulls ? [pull ? `PR #${pull.number}` : 'no PR'] : []),
@@ -2677,6 +2693,7 @@ const mirrorStatus = (
     ...(chained ? [`on a missing ${chained.on}`] : []),
     ...(onOldCopy ? [`on an old ${on}`] : []),
     ...(onOldBase ? [`on an old ${base}`] : []),
+    ...(conflictsWithBase ? [`conflicts with ${base}`] : []),
     missing.length
       ? `${countOf(missing.length, 'commit')} behind`
       : stale
@@ -2692,18 +2709,8 @@ const mirrorStatus = (
           `${countOf(superseded.size, 'commit')} held by ${source} in other commits`,
         ]
       : []),
-    ...(origin?.parts ?? []),
+    ...originParts,
   ];
-  // Origin's new work comes into the copy first, the copy's into the source next, and a push goes last.
-  const command = origin?.first
-    ? origin.command
-    : unpaired.length && !held
-      ? `stack-plan extract --from-copy ${source}`
-      : missing.length || extraCount || landedTip || chained || onOldCopy
-        ? 'stack-plan extract'
-        : onOldBase
-          ? 'stack-plan extract --rebase'
-          : origin?.command;
   return `${MIRROR_STATUS_PREFIX}${parts.join(' · ')}${command ? ` → ${command}` : ''}`;
 };
 
