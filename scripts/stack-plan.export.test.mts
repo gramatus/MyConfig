@@ -227,19 +227,33 @@ test('export still names the rebase for a copy on an older base when its commit 
   );
 });
 
-test('export says a copy on an older base conflicts with the base when main changed the same lines since', (t) => {
+test("export says a copy conflicts with its PR's base when GitHub reports the PR as conflicting, even where local git merges it cleanly", (t) => {
   const repo = makeRepo(t);
   buildStack(repo, [
-    { branch: '__a', subject: 'edit readme', files: { 'README.md': 'a\n' } },
+    { branch: '__a', subject: 'add a', files: { 'a.txt': 'a\n' } },
   ]);
+  repo.addOrigin();
   run(repo, 'extract', '--apply');
-  landOnMain(repo, 'edit readme on main', { 'README.md': 'main\n' });
+  repo.git('push', '-q', 'origin', 'a');
+  repo.git('fetch', '-q', 'origin');
+  repo.setPullRequests('open', [
+    {
+      number: 7,
+      headRefName: 'a',
+      headRefOid: tip(repo, 'a'),
+      baseRefName: 'main',
+      mergedAt: '',
+      mergeCommit: null,
+      mergeable: 'CONFLICTING',
+    },
+  ]);
+  landOnMain(repo, 'unrelated', { 'other.txt': 'other\n' });
 
   run(repo, 'export');
 
   assert.equal(
     lineAbove(repo, '__a'),
-    '# mirror: a · on an old main · conflicts with main · own commits up to date → stack-plan extract --rebase',
+    '# mirror: a · PR #7 · on an old main · conflicts with main · own commits up to date → stack-plan extract --rebase',
   );
 });
 

@@ -2667,9 +2667,6 @@ const mirrorStatus = (
   }
   const onOldBase =
     on === undefined && !landedTip && !chained && fork !== tipOf(base);
-  // GitHub's mergeability check: the copy merged into the base's tip.
-  const conflictsWithBase =
-    onOldBase && !mergeTree(fork, tipOf(base), extracted).ok;
   const stale =
     landedTip !== undefined || chained !== undefined || onOldCopy || onOldBase;
   const origin = originState(extracted, copyOriginCommands(extracted), true);
@@ -2693,7 +2690,7 @@ const mirrorStatus = (
     ...(chained ? [`on a missing ${chained.on}`] : []),
     ...(onOldCopy ? [`on an old ${on}`] : []),
     ...(onOldBase ? [`on an old ${base}`] : []),
-    ...(conflictsWithBase ? [`conflicts with ${base}`] : []),
+    ...(pull?.conflicting ? [`conflicts with ${pull.base}`] : []),
     missing.length
       ? `${countOf(missing.length, 'commit')} behind`
       : stale
@@ -3939,6 +3936,8 @@ type PullRequest = {
   mergedAt: string;
   mergeCommit: string;
   head: string;
+  // GitHub's verdict, not local git's, which merges some large renames GitHub refuses.
+  conflicting: boolean;
 };
 
 /** Pull requests in a state keyed by head branch, the newest per branch, or undefined when gh cannot list them. */
@@ -3954,7 +3953,7 @@ const pullRequests = (
   const slug = origin.replace(/\.git$/, '').replace(/^.*github\.com[:/]/, '');
   const fields = [
     '--json',
-    'number,headRefName,headRefOid,baseRefName,mergedAt,mergeCommit',
+    'number,headRefName,headRefOid,baseRefName,mergedAt,mergeCommit,mergeable',
   ];
   const result = spawnSync(
     'gh',
@@ -3979,6 +3978,7 @@ const pullRequests = (
     baseRefName: string;
     mergedAt: string;
     mergeCommit: { oid: string } | null;
+    mergeable?: string;
   }[];
   const pulls = new Map<string, PullRequest>();
   for (const row of rows)
@@ -3989,6 +3989,7 @@ const pullRequests = (
         mergedAt: row.mergedAt,
         mergeCommit: row.mergeCommit?.oid ?? '',
         head: row.headRefOid,
+        conflicting: row.mergeable === 'CONFLICTING',
       });
   return pulls;
 };
