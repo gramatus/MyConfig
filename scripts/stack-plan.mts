@@ -1667,10 +1667,11 @@ const messageAndAuthorOf = (sha: string) =>
   gitQuiet('show', '-s', '--format=%an%x00%ae%x00%B', sha);
 
 // Merges and empty commits get no patch-id.
-const patchIdsIn = (range: string) => {
+const patchIdsIn = (range: string, diffOptions: string[] = []) => {
   const log = gitQuiet(
     'log',
     '-p',
+    ...diffOptions,
     '--no-merges',
     '--no-color',
     '--no-ext-diff',
@@ -2203,6 +2204,57 @@ type OriginCommands = {
   sameFiles: (remote: string) => string;
 };
 
+/**
+ * Pairs the commits only origin has with the local commits that make the same change.
+ * @returns `originHeld`: per origin commit, oldest first, whether it has a local counterpart. `unpushed`: how many local commits neither origin nor the base has.
+ */
+const compareWithOrigin = (branch: string, remote: string) => {
+  const localRange = `${remote}..${branch}`;
+  const originRange = `${branch}..${remote}`;
+  const localIdOfSha = patchIdsIn(localRange);
+  const originIdOfSha = patchIdsIn(originRange);
+  const localIds = new Set(localIdOfSha.values());
+  const originIds = new Set(originIdOfSha.values());
+  const pairedLocal = new Set(
+    [...localIdOfSha.keys()].filter((sha) =>
+      originIds.has(localIdOfSha.get(sha)!),
+    ),
+  );
+  const pairedOrigin = new Set(
+    [...originIdOfSha.keys()].filter((sha) =>
+      localIds.has(originIdOfSha.get(sha)!),
+    ),
+  );
+
+  // A rebase past a change to the neighbouring lines alters the patch-id, but not the lines the commit changes.
+  if (pairedOrigin.size < originIdOfSha.size) {
+    const localWithoutContext = [...patchIdsIn(localRange, ['-U0'])];
+    for (const [originSha, id] of patchIdsIn(originRange, ['-U0'])) {
+      if (pairedOrigin.has(originSha)) continue;
+      const counterpart = localWithoutContext.find(
+        ([localSha, localId]) =>
+          localId === id &&
+          subjectOf(localSha).subject === subjectOf(originSha).subject,
+      );
+      if (!counterpart) continue;
+      pairedOrigin.add(originSha);
+      pairedLocal.add(counterpart[0]);
+    }
+  }
+
+  const notInBase = new Set(
+    fileList(gitQuiet('rev-list', branch, `^${remote}`, `^${base}`)),
+  );
+  return {
+    originHeld: [...originIdOfSha.keys()]
+      .reverse()
+      .map((sha) => pairedOrigin.has(sha)),
+    unpushed: [...localIdOfSha.keys()].filter(
+      (sha) => notInBase.has(sha) && !pairedLocal.has(sha),
+    ).length,
+  };
+};
+
 /** How a branch differs from its origin copy, and the command that brings them together; undefined where they match or origin has none. */
 const originState = (
   branch: string,
@@ -2227,40 +2279,37 @@ const originState = (
     .split(/\s+/)
     .map(Number);
   if (!onlyLocal && !onlyOrigin) return undefined;
-  const parts = [
-    ...(onlyLocal ? [`${countOf(onlyLocal, 'commit')} not on ${remote}`] : []),
-    ...(onlyOrigin
-      ? [`${countOf(onlyOrigin, 'commit')} only on ${remote}`]
-      : []),
-  ];
-  // Both sides made the same rebase, as when GitHub's Update branch ran too, so a force push would only rerun CI.
-  if (onlyOrigin && treeOf(branch) === treeOf(remote))
+  if (!onlyOrigin)
     return {
-      parts: [...parts, `same files as ${remote}`],
+      parts: [`${countOf(onlyLocal, 'commit')} to push`],
+      command: `git push origin ${branch}`,
+      first: false,
+    };
+  // Both sides made the same rebase, as when GitHub's Update branch ran too, so a force push would only rerun CI.
+  if (treeOf(branch) === treeOf(remote))
+    return {
+      parts: [`same files as ${remote}`],
       command: commands.sameFiles(remote),
       first: true,
     };
-  // Origin commits matching a local one by patch-id were only rewritten here, by a rebase.
-  const localIds = onlyOrigin
-    ? new Set(patchIdsIn(`${remote}..${branch}`).values())
-    : new Set<string>();
-  const originIds = onlyOrigin
-    ? [...patchIdsIn(`${branch}..${remote}`).values()].reverse()
-    : [];
+  const { originHeld, unpushed } = compareWithOrigin(branch, remote);
   // A copy's origin commits below its own are the lower copy it sat on, which that copy's own line reports.
-  const ownFrom = copy
-    ? Math.max(
-        originIds.findIndex((id) => localIds.has(id)),
-        0,
-      )
-    : 0;
-  const newWork = originIds.slice(ownFrom).some((id) => !localIds.has(id));
-  const command = newWork
-    ? commands.newWork(remote, !onlyLocal)
-    : onlyOrigin
-      ? `git push --force-with-lease origin ${branch}`
-      : `git push origin ${branch}`;
-  return { parts, command, first: newWork };
+  const ownFrom = copy ? Math.max(originHeld.indexOf(true), 0) : 0;
+  const newOnOrigin = originHeld.slice(ownFrom).filter((held) => !held).length;
+  const toPush = unpushed ? [`${countOf(unpushed, 'new commit')} to push`] : [];
+  if (newOnOrigin)
+    return {
+      parts: [`${countOf(newOnOrigin, 'new commit')} on ${remote}`, ...toPush],
+      command: commands.newWork(remote, !onlyLocal),
+      first: true,
+    };
+  return {
+    parts: unpushed
+      ? [...toPush, 'rebased since the last push']
+      : ['only rebased since the last push'],
+    command: `git push --force-with-lease origin ${branch}`,
+    first: false,
+  };
 };
 
 // The reflog finds where a lower copy stood before an amend or rebase rewrote it; the merge-base then falls one rewrite short.
@@ -4183,6 +4232,7 @@ const exportPlan = () => {
         ]
       : []),
     `# A line ending in → <command> is out of sync; the command's check shows what it would do.`,
+    '# Where that command is a git push, only origin is behind, and nothing here needs fixing.',
     ...(baseAhead
       ? [
           `${BASE_STATUS_PREFIX}${base} has ${countOf(baseAhead, 'commit')} the stack lacks${unpushed ? ' → stack-plan sync' : ", and sync keeps the stack on origin's base"}`,
