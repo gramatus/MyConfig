@@ -126,6 +126,7 @@ Where something is out of sync, export ends its comment line with `→ <command>
   4. The copy sits directly on an older base, shown as `on an old <base>`: `stack-plan extract --rebase`. Without a conflict, the rebuild is optional.
 
      Whatever the command, a copy whose PR GitHub reports as conflicting gets `conflicts with <PR base>`, so the PR needs a push of a rebuilt copy. The verdict is GitHub's own `mergeable` field, not a local merge, because local git merges some large renames that GitHub refuses. GitHub computes it lazily, so an export right after the base moves may not show it yet.
+
   5. The copy differs from its origin copy only on the local side: the `git push` for it, as for `# origin:`. A copy whose origin branch was deleted gets `stack-plan cut --merged`. Where an earlier step names a rebuild, the line leaves out how the copy differs from origin, because the rebuild's `--apply` prints the push. It still shows them where origin holds new work.
 
 #### Full mode
