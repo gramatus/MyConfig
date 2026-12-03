@@ -6,16 +6,18 @@
     "node": ">=22.18.0"
   },
   "scripts": {
-    "lint": "eslint --max-warnings 0 scripts home/.claude/skills",
-    "lint:fix": "eslint --fix scripts home/.claude/skills",
+    "lint": "eslint --max-warnings 0 scripts home/.claude/skills home/.claude/hooks/rules",
+    "lint:fix": "eslint --fix scripts home/.claude/skills home/.claude/hooks/rules",
     "lint:path": "eslint --max-warnings 0 --no-warn-ignored",
     "typecheck": "npm run typecheck:scripts && npm run typecheck:skills",
     "typecheck:scripts": "tsc -p scripts",
     "typecheck:skills": "tsc -p .",
+    "typecheck:hook-rules": "tsc -p tsconfig.hook-rules.json",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "format:path": "prettier --write",
     "test": "node --test \"scripts/*.test.mts\"",
+    "test:hook-rules": "node --test \"home/.claude/hooks/rules/*.test.ts\"",
     "test:path": "node --test",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm run test"
   },

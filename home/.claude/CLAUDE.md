@@ -18,6 +18,10 @@ When handing me a command to run, give it plain, without the `!` prefix, even wh
 
 Don't use memory: never write to the memory folder under `~/.claude/projects/`. It sits on one machine, outside anything versioned, where I never see what goes in. When I ask you to note something down, put what belongs to the current thread in the session's handoff log, and propose where a lasting rule belongs in a versioned file, such as a skill or this file.
 
+## Checking MyConfig from another repository
+
+When you change `/repos/MyConfig` from a session in another repository, run its checks as `npm --prefix /repos/MyConfig run <script>`, such as `check`, or `format:path -- <files>` for single files. My personal hook rule, `~/.claude/hooks/rules/approve-myconfig-checks.ts`, allows that form and lists the scripts. `cd` and `env -C` into MyConfig are refused.
+
 ## stack-plan
 
 I keep stacked branches with a wip branch on top, and `stack-plan` (alias `sp`) moves commits from wip into the stack. It is on `PATH` from `~/scripts`. The source is `/repos/MyConfig/scripts/stack-plan.mts`, and `/repos/MyConfig/docs/stack-plan.md` is the guide; read it before running or changing the tool. When a review finding or a task shows a commit or a branch sitting in the wrong place in the stack, give the stack-plan fix, the plan-file line to move as the guide's step 2 describes, rather than a hand-run `git rebase -i`. In any repository, `.agent-context/active-work-context/stackplan.txt` is its plan file, and the git notes under `refs/notes/target` are its placements, so leave both alone unless the task is about them.

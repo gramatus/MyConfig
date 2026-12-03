@@ -58,7 +58,11 @@ export default [
     rules: importRules,
   },
   {
-    files: ['scripts/*.mts', 'home/.claude/skills/*/scripts/**/*.mts'],
+    files: [
+      'scripts/*.mts',
+      'home/.claude/skills/*/scripts/**/*.mts',
+      'home/.claude/hooks/rules/*.ts',
+    ],
     ...typescript,
   },
   // Reports formatting as lint errors, against the root .prettierrc.yml.

@@ -1,0 +1,19 @@
+// Typechecks the personal hook rules against the harness's own types.
+// Apart from tsconfig.json because it needs the gitignored .agent-harness/ checkout, and the
+// harness's extensionless imports resolve only under `bundler`.
+{
+  "compilerOptions": {
+    "noEmit": true,
+    "target": "es2023",
+    "lib": ["es2023"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "types": ["node"]
+  },
+  "include": ["home/.claude/hooks/rules/*.ts"]
+}
