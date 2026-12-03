@@ -20,7 +20,7 @@ Don't use memory: never write to the memory folder under `~/.claude/projects/`. 
 
 ## Checking MyConfig from another repository
 
-When you change `/repos/MyConfig` from a session in another repository, run its checks as `npm --prefix /repos/MyConfig run <script>`, such as `check`, or `format:path -- <files>` for single files. My personal hook rule, `~/.claude/hooks/rules/approve-myconfig-checks.ts`, allows that form and lists the scripts. `cd` and `env -C` into MyConfig are refused.
+When you change `/repos/MyConfig` from a session in another repository, run its checks as `npm --prefix /repos/MyConfig run <script>`, such as `check`, or `format:path -- <files>` for single files. My personal hook rule, `~/.claude/hooks/rules/approve-myconfig-checks.ts`, allows that form and lists the scripts. `cd` and `env -C` into MyConfig are refused. Read its git state as `git -C /repos/MyConfig <read>`, such as `diff --cached` for a commit message.
 
 ## stack-plan
 
