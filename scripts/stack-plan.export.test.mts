@@ -127,7 +127,7 @@ test('export tells a branch with a fix on origin to rebase the PR above onto it 
 
   assert.equal(
     lineAbove(repo, 'p1'),
-    "# origin: 1 commit only on origin/p1 → rebase p2's PR onto origin/p1 on GitHub first, then stack-plan sync",
+    "# origin: 1 new commit on origin/p1 → rebase p2's PR onto origin/p1 on GitHub first, then stack-plan sync",
   );
 });
 
@@ -141,7 +141,7 @@ test('export names sync for a branch with a fix on origin once the PR above sits
 
   assert.equal(
     lineAbove(repo, 'p1'),
-    '# origin: 1 commit only on origin/p1 → stack-plan sync',
+    '# origin: 1 new commit on origin/p1 → stack-plan sync',
   );
 });
 
