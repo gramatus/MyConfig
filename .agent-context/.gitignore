@@ -27,6 +27,7 @@ hook-payloads/
 localhistory/
 handoffs/
 handoff-log/
+transcript-archive/
 conversations/
 hook-measurement/
 # <<< agent-harness managed <<<
