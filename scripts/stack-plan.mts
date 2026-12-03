@@ -2255,6 +2255,14 @@ const compareWithOrigin = (branch: string, remote: string) => {
   };
 };
 
+// True where the branch's reflog has held origin's tip, so origin has no work from elsewhere; push's --force-if-includes checks the same.
+const wasLocal = (branch: string, remote: string) => {
+  const localTips = fileList(
+    gitQuiet('log', '-g', '--format=%H', `refs/heads/${branch}`, '--'),
+  );
+  return !gitQuiet('rev-list', '-1', remote, '--not', ...localTips).trim();
+};
+
 /** How a branch differs from its origin copy, and the command that brings them together; undefined where they match or origin has none. */
 const originState = (
   branch: string,
@@ -2297,6 +2305,15 @@ const originState = (
   const ownFrom = copy ? Math.max(originHeld.indexOf(true), 0) : 0;
   const newOnOrigin = originHeld.slice(ownFrom).filter((held) => !held).length;
   const toPush = unpushed ? [`${countOf(unpushed, 'new commit')} to push`] : [];
+  if (newOnOrigin && onlyLocal && wasLocal(branch, remote))
+    return {
+      parts: [
+        ...toPush,
+        `${countOf(newOnOrigin, 'pushed commit')} changed or dropped locally`,
+      ],
+      command: `git push --force-with-lease origin ${branch}`,
+      first: false,
+    };
   if (newOnOrigin)
     return {
       parts: [`${countOf(newOnOrigin, 'new commit')} on ${remote}`, ...toPush],

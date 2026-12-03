@@ -278,6 +278,94 @@ test('export leaves out how a copy differs from origin when origin only holds ol
   );
 });
 
+/** `branch`, the only layer, gets a new version of its commit 'add a', and wip's commit is replayed onto it. */
+const amendLayer = (repo: Repo, branch: string) => {
+  const notes = tip(repo, 'wip');
+  repo.git('checkout', '-q', '--detach', 'main');
+  repo.commit('add a', { 'a.txt': 'a, amended\n' });
+  repo.git('branch', '-f', branch, 'HEAD');
+  repo.git('cherry-pick', notes);
+  repo.git('checkout', '-q', '-B', 'wip');
+};
+
+/** `__a` is extracted to `a`, and `a` is pushed. */
+const pushedCopy = (t: TestContext) => {
+  const repo = makeRepo(t);
+  buildStack(repo, [
+    { branch: '__a', subject: 'add a', files: { 'a.txt': 'a\n' } },
+  ]);
+  repo.addOrigin();
+  run(repo, 'extract', '--apply');
+  repo.git('push', '-q', '-u', 'origin', 'main', 'a');
+  return repo;
+};
+
+test('export names a force push for a copy whose commit was amended after the push, because origin only holds what the copy held before', (t) => {
+  const repo = pushedCopy(t);
+  amendLayer(repo, '__a');
+  run(repo, 'extract', '--apply');
+
+  run(repo, 'export');
+
+  assert.equal(
+    lineAbove(repo, '__a'),
+    '# mirror: a · no PR · up to date · 1 new commit to push · 1 pushed commit changed or dropped locally → git push --force-with-lease origin a',
+  );
+});
+
+test('export names a force push, not sync, for a stack branch whose commit was amended after the push', (t) => {
+  const repo = makeRepo(t);
+  buildStack(repo, [
+    { branch: 'p1', subject: 'add a', files: { 'a.txt': 'a\n' } },
+  ]);
+  repo.addOrigin();
+  repo.git('push', '-q', '-u', 'origin', 'main', 'p1');
+  amendLayer(repo, 'p1');
+
+  run(repo, 'export');
+
+  assert.equal(
+    lineAbove(repo, 'p1'),
+    '# origin: 1 new commit to push · 1 pushed commit changed or dropped locally → git push --force-with-lease origin p1',
+  );
+});
+
+test('export names a look by hand for an amended copy when someone else pushed a fix to it, because a force push would lose the fix', (t) => {
+  const repo = pushedCopy(t);
+  const clone = repo.cloneOrigin();
+  clone.git('checkout', '-q', 'a');
+  clone.commit('address review', { 'review.txt': 'fix\n' });
+  clone.git('push', '-q', 'origin', 'a');
+  repo.git('fetch', '-q', 'origin');
+  amendLayer(repo, '__a');
+  run(repo, 'extract', '--apply');
+
+  run(repo, 'export');
+
+  assert.match(
+    lineAbove(repo, '__a'),
+    / → compare by hand: git range-diff origin\/a\.\.\.a$/,
+  );
+});
+
+test("export names taking origin's commits for a copy moved back behind origin, even though the copy once held them", (t) => {
+  const repo = pushedCopy(t);
+  const clone = repo.cloneOrigin();
+  clone.git('checkout', '-q', 'a');
+  clone.commit('address review', { 'review.txt': 'fix\n' });
+  clone.git('push', '-q', 'origin', 'a');
+  repo.git('fetch', '-q', 'origin');
+  repo.git('branch', '-f', 'a', 'origin/a');
+  repo.git('branch', '-f', 'a', 'a~1');
+
+  run(repo, 'export');
+
+  assert.equal(
+    lineAbove(repo, '__a'),
+    '# mirror: a · no PR · up to date · 1 new commit on origin/a → git branch -f a origin/a',
+  );
+});
+
 test("export still shows a copy as behind when its commit shares the source's subject but changes something else", (t) => {
   const repo = makeRepo(t);
   buildStack(repo, [
