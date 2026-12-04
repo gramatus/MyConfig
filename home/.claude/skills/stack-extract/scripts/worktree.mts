@@ -72,6 +72,27 @@ const mainNodeModulesDirs = () =>
     .map((path) => path.replace(/\/$/, ''))
     .filter((path) => basename(path) === 'node_modules');
 
+/** Restores each tracked .NET solution from its lockfiles, so scripts passing `--no-restore` can build. */
+const restoreSolutions = () => {
+  const solutions = lines(
+    readGit(worktreePath, 'ls-files', '--', '*.slnx', '*.sln'),
+  );
+  if (!solutions.length) {
+    return;
+  }
+
+  if (!readGit(worktreePath, 'ls-files', '--', '*packages.lock.json').trim()) {
+    console.log('! no packages.lock.json is tracked, so .NET is not restored');
+    return;
+  }
+
+  for (const solution of solutions) {
+    const args = ['restore', solution, '--locked-mode'];
+    console.error(`$ dotnet ${args.join(' ')}`);
+    execFileSync('dotnet', args, { cwd: worktreePath, stdio: 'inherit' });
+  }
+};
+
 const requireWorktree = () => {
   if (!existsSync(worktreePath)) {
     fail('no stack-extract worktree; run open first');
@@ -140,6 +161,9 @@ const goto = ([ref]: string[]) => {
       }
     }
   }
+
+  // The clean above deletes obj/, where the previous restore put its output.
+  restoreSolutions();
 };
 
 // The links go first, so a forced remove can never reach the main checkout's installs.

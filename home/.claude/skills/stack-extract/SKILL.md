@@ -24,17 +24,17 @@ Find out which branches in the stack can become `__` branches, the extract sourc
 
 ## What typing this command approves
 
-**The user typing `/stack-extract` approves what this skill's scripts and the mode's `stack-plan` command do, and nothing else**: adding, cleaning, moving and removing one scratch worktree, linking the main checkout's `node_modules` into it, saving results under `.agent-context/.tmp/stack-extract-results/`, running the repository's own npm scripts inside that worktree, `stack-plan needs` as step 2 gives it, and, in the modes that name them, `stack-plan mark`, `stack-plan preview -n`, `stack-plan extract --apply`, and writing or deleting `stack-extract.md` notes as step 4 gives it. `generate-branchcommands.sh` is the user's to run, never yours. In `no-checks` mode, open no worktree and run no npm scripts. Run `stack-plan` as `node /home/torgst/scripts/stack-plan.mts <command>`. Never push, and never create a pull request.
+**The user typing `/stack-extract` approves what this skill's scripts and the mode's `stack-plan` command do, and nothing else**: adding, cleaning, moving and removing one scratch worktree, linking the main checkout's `node_modules` into it, running `dotnet restore --locked-mode` in it through `worktree.mts goto`, saving results under `.agent-context/.tmp/stack-extract-results/`, running the repository's own npm scripts inside that worktree, `stack-plan needs` as step 2 gives it, and, in the modes that name them, `stack-plan mark`, `stack-plan preview -n`, `stack-plan extract --apply`, and writing or deleting `stack-extract.md` notes as step 4 gives it. `generate-branchcommands.sh` is the user's to run, never yours. In `no-checks` mode, open no worktree and run no npm scripts. Run `stack-plan` as `node /home/torgst/scripts/stack-plan.mts <command>`. Never push, and never create a pull request.
 
 - Run each script as `node <this skill's base directory>/scripts/<script> <arguments>`, with the absolute path printed when this skill loaded.
-- **Never install dependencies.** Where a lockfile differs from the main checkout's, results for that package may not match the commit: say so in the report, and do not install.
+- **Never install dependencies yourself.** The one exception is the locked .NET restore that `worktree.mts goto` runs, and you never run `dotnet restore` directly. Where a `node_modules` lockfile differs from the main checkout's, results for that package may not match the commit: say so in the report, and do not install.
 - Run checks only inside the worktree, never in the main checkout.
 
 | Script | Does |
 | --- | --- |
 | `candidates.mts <last-ready-branch>` | Runs `stack-plan extractable --json --upto <last-ready-branch>`, which tests only the branches up to the cut, saves the result as `candidates.json`, and saves each candidate's own change as `<branch>.diff`, with `/` turned into `-` |
 | `worktree.mts open` | Adds the worktree at `.agent-context/.tmp/stack-extract` and links every `node_modules` |
-| `worktree.mts goto <ref>` | Discards what the last checks left, sparing the `node_modules` links, and checks out the ref detached |
+| `worktree.mts goto <ref>` | Discards what the last checks left, sparing the `node_modules` links, and checks out the ref detached. Then runs `dotnet restore <solution> --locked-mode` for each tracked `.slnx` or `.sln`, where a `packages.lock.json` is tracked |
 | `worktree.mts close` | Removes the links, then the worktree |
 | `checks.mts <script>... [--changed <script>...]` | Runs each npm script at the base, then at each candidate's replay commit, chains bottom first, and sorts each result. Scripts after `--changed` get the candidate's changed files. `<dir>#<script>` runs a script from that directory's `package.json` |
 
@@ -103,6 +103,8 @@ Sort each build dependency by where it points, because that decides what the rep
 | `fails` | An error of its own, and the line names the first one |
 
 **Read the output behind every `fails` before reporting it.** The comparison only sees lines containing the word "error", so a tool that reports its errors otherwise shows as `fails` with `no error line found`. An ESLint run whose only problems are "File ignored" warnings is clean: the base's lint script may lack `--no-warn-ignored` where a candidate adds it. A lockfile warning closes the summary, naming the commits it applies to.
+
+**A `goto failed` line means no script ran at that commit, so its build is unchecked.** Read the `.goto.txt` file it names. Where `dotnet restore` reports that a lockfile is out of date, the candidate's own `packages.lock.json` does not match its project files, so report it as a red build. Where it could not reach a package feed, stop and tell the user. Where the base's `goto` failed, stop too, because nothing can then be compared with the base.
 
 ## The report
 
