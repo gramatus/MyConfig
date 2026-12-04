@@ -16,10 +16,10 @@ Find out which branches would go red in CI before their pull requests exist, so 
 
 ## What typing this command approves
 
-**The user typing `/stack-check` approves the operations `scripts/worktree.mts` performs, and nothing else**: adding, cleaning, moving and removing one scratch worktree, and linking the main checkout's `node_modules` into it.
+**The user typing `/stack-check` approves the operations `scripts/worktree.mts` performs, and nothing else**: adding, cleaning, moving and removing one scratch worktree, linking the main checkout's `node_modules` into it, and running `dotnet restore --locked-mode` in it through `goto`.
 
 - Run the script as `node <this skill's base directory>/scripts/worktree.mts <subcommand>`, with the absolute path printed when this skill loaded.
-- **Never install dependencies.** The script links the main checkout's installs. Where `goto` warns that a lockfile differs, results for that package may not match the branch: say so in the report, and do not install.
+- **Never install dependencies yourself.** The script links the main checkout's `node_modules`, and `goto` runs the locked .NET restore. Never run `dotnet restore` directly. Where `goto` warns that a `node_modules` lockfile differs, results for that package may not match the branch: say so in the report, and do not install.
 - **Never fix, commit or change a branch.** A fix goes on the wip branch and moves into its branch with stack-plan, which is the user's.
 - Run checks only inside the worktree, never in the main checkout.
 
@@ -27,7 +27,7 @@ Find out which branches would go red in CI before their pull requests exist, so 
 | --- | --- |
 | `open` | Adds the worktree at `.agent-context/.tmp/stack-check`, links every `node_modules`, then runs `branches` |
 | `branches` | Lists the stack bottom first, marking each branch with an open pull request |
-| `goto <branch>` | Discards the tracked changes and the untracked and ignored files the last checks left, sparing the `node_modules` links, checks the branch out, and warns where a lockfile differs from the main checkout's |
+| `goto <branch>` | Discards the tracked changes and the untracked and ignored files the last checks left, sparing the `node_modules` links, checks the branch out, and warns where a lockfile differs from the main checkout's. Then runs `dotnet restore <solution> --locked-mode` for each tracked `.slnx` or `.sln`, where a `packages.lock.json` is tracked |
 | `close` | Removes the links, then the worktree |
 
 ## Work out the checks
@@ -45,6 +45,7 @@ Find out which branches would go red in CI before their pull requests exist, so 
 1. Run `open`, and take the range from the arguments or from the pull request marks. Say in one line how many branches and checks the run covers, then go on without waiting.
 2. **Start one branch below the range, as the baseline.** Its failures existed before the range, so a failure it shares is not the range's. Where the range starts at the bottom of the stack, the baseline is the stack's base: `origin/main`, unless the user named another. `goto` takes any ref.
 3. For each branch, bottom first: run `goto <branch>`, then every check. Record each check's result, and for a failure the test or file and its first error line. Go on to the next branch after a failure.
+   - **Where `goto` fails, run no checks on that branch, because its build is unchecked.** Where `dotnet restore` reports that a lockfile is out of date, the branch's own `packages.lock.json` does not match its project files, so report it as a red build. Where it could not reach a package feed, run `close`, stop and tell the user. Where the baseline's `goto` failed, do the same, because nothing can then be compared with it.
 4. **A failure that also happened on the branch below is inherited.** Compare by test name, file and error message, not by exit status alone.
 5. **A failure caused by a missing file that git ignores is a setup gap, not red.** `git check-ignore <path>` in the main checkout tells you. List it under "Not covered".
 6. A step whose script does not exist yet on a branch is not red. Note that the check starts on a later branch.
