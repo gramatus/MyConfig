@@ -4,6 +4,7 @@
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
+  appendFileSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -1833,18 +1834,43 @@ const commitsIn = (range: string): Commit[] =>
 const messageAndAuthorOf = (sha: string) =>
   gitQuiet('show', '-s', '--format=%an%x00%ae%x00%B', sha);
 
-// Never cleared, since a commit's patch-id cannot change; '' marks an empty commit.
-const patchIdByDiffOptionsAndSha = new Map<string, string>();
+const PATCH_ID_CACHE_FILE = 'stack-plan-patch-ids';
+// Past this many lines the file starts over, which keeps it to a few MB.
+const PATCH_ID_CACHE_MAX_LINES = 50_000;
+// Diff options, SHA, then the patch-id, empty for an empty commit; anything else is a torn write.
+const PATCH_ID_CACHE_LINE = /^([^\t]*\t[0-9a-f]{40,64})\t([0-9a-f]{40,64})?$/;
+
 const patchIdKey = (diffOptions: string[], sha: string) =>
-  `${diffOptions.join(' ')}\0${sha}`;
+  `${diffOptions.join(' ')}\t${sha}`;
+
+let patchIdCache:
+  { path: string; idByDiffOptionsAndSha: Map<string, string> } | undefined;
+
+/** Returns the per-commit patch-ids saved in the git directory by earlier runs, reading the file once per run. */
+const loadPatchIdCache = () => {
+  if (patchIdCache) return patchIdCache;
+  const path = join(
+    git('rev-parse', '--absolute-git-dir').trim(),
+    PATCH_ID_CACHE_FILE,
+  );
+  let lines = existsSync(path) ? fileList(readFileSync(path, 'utf8')) : [];
+  if (lines.length > PATCH_ID_CACHE_MAX_LINES) {
+    rmSync(path);
+    lines = [];
+  }
+  const idByDiffOptionsAndSha = new Map<string, string>();
+  for (const match of lines.map((line) => PATCH_ID_CACHE_LINE.exec(line)))
+    if (match) idByDiffOptionsAndSha.set(match[1], match[2] ?? '');
+  patchIdCache = { path, idByDiffOptionsAndSha };
+  return patchIdCache;
+};
 
 /** Returns the patch-id of each non-merge commit in the range, in `git log` order; empty commits get none. */
 const patchIdsIn = (range: string, diffOptions: string[] = []) => {
+  const { path: cachePath, idByDiffOptionsAndSha } = loadPatchIdCache();
   const keyOf = (sha: string) => patchIdKey(diffOptions, sha);
   const shas = fileList(gitQuiet('rev-list', '--no-merges', range));
-  const uncached = shas.filter(
-    (sha) => !patchIdByDiffOptionsAndSha.has(keyOf(sha)),
-  );
+  const uncached = shas.filter((sha) => !idByDiffOptionsAndSha.has(keyOf(sha)));
   if (uncached.length) {
     const log = execFileSync(
       'git',
@@ -1865,13 +1891,21 @@ const patchIdsIn = (range: string, diffOptions: string[] = []) => {
       encoding: 'utf8',
       maxBuffer: 1 << 28,
     });
-    for (const sha of uncached) patchIdByDiffOptionsAndSha.set(keyOf(sha), '');
+    for (const sha of uncached) idByDiffOptionsAndSha.set(keyOf(sha), '');
     for (const [id, sha] of fileList(output).map((entry) => entry.split(' ')))
-      patchIdByDiffOptionsAndSha.set(keyOf(sha), id);
+      idByDiffOptionsAndSha.set(keyOf(sha), id);
+    appendFileSync(
+      cachePath,
+      uncached
+        .map(
+          (sha) => `${keyOf(sha)}\t${idByDiffOptionsAndSha.get(keyOf(sha))}\n`,
+        )
+        .join(''),
+    );
   }
   const idOfSha = new Map<string, string>();
   for (const sha of shas) {
-    const id = patchIdByDiffOptionsAndSha.get(keyOf(sha));
+    const id = idByDiffOptionsAndSha.get(keyOf(sha));
     if (id) idOfSha.set(sha, id);
   }
   return idOfSha;
