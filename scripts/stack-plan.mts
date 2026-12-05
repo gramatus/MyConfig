@@ -113,7 +113,11 @@ const leavesRefsAlone = ([command, ...rest]: string[]) =>
 
 // Ref-derived results by argument list, valid only until something moves a ref.
 const refReadCache = new Map<string, string | Error>();
-const forgetRefReads = () => refReadCache.clear();
+let refTipByName: Map<string, string> | undefined;
+const forgetRefReads = () => {
+  refReadCache.clear();
+  refTipByName = undefined;
+};
 
 const git = (...args: string[]) => {
   traceGit(args);
@@ -442,16 +446,105 @@ const gitCachedSucceeds = (...args: string[]) => {
   }
 };
 
-const isAncestor = (ancestor: string, descendant: string) =>
-  gitCachedSucceeds('merge-base', '--is-ancestor', ancestor, descendant);
-const mergeBaseOf = (one: string, other: string) =>
-  gitCached('merge-base', one, other).trim();
+type LineStore = { path: string; valueByKey: Map<string, string> };
+// Past this many lines a store file starts over, which keeps it to a few MB.
+const LINE_STORE_MAX_LINES = 50_000;
+
+/** Reads a file of `<key>\t<value>` lines from the git directory, skipping lines `validLine` rejects as torn writes. */
+const loadLineStore = (file: string, validLine: RegExp): LineStore => {
+  const path = join(git('rev-parse', '--absolute-git-dir').trim(), file);
+  let lines = existsSync(path) ? fileList(readFileSync(path, 'utf8')) : [];
+  if (lines.length > LINE_STORE_MAX_LINES) {
+    rmSync(path);
+    lines = [];
+  }
+  const valueByKey = new Map<string, string>();
+  for (const line of lines.filter((candidate) => validLine.test(candidate))) {
+    const tab = line.lastIndexOf('\t');
+    valueByKey.set(line.slice(0, tab), line.slice(tab + 1));
+  }
+  return { path, valueByKey };
+};
+
+const rememberInStore = (store: LineStore, entries: [string, string][]) => {
+  for (const [key, value] of entries) store.valueByKey.set(key, value);
+  appendFileSync(
+    store.path,
+    entries.map(([key, value]) => `${key}\t${value}\n`).join(''),
+  );
+};
+
+const SHA = '[0-9a-f]{40}(?:[0-9a-f]{24})?';
+const SHA_ONLY = new RegExp(`^${SHA}$`);
+// The value is a SHA, true or false, or empty where git found no commit.
+const MERGE_BASE_STORE_LINE = new RegExp(
+  `^(?:merge-base\\t${SHA}\\t${SHA}|is-ancestor\\t${SHA}\\t${SHA}|fork-point\\t[^\\t]+\\t${SHA}\\t${SHA})\\t(?:${SHA}|true|false)?$`,
+);
+let mergeBaseStore: LineStore | undefined;
+const loadMergeBaseStore = () =>
+  (mergeBaseStore ??= loadLineStore(
+    'stack-plan-merge-bases',
+    MERGE_BASE_STORE_LINE,
+  ));
+
+/** Returns the stored answer for a key built from SHAs, asking git and storing the answer on a miss. */
+const storedAnswer = (key: string, ask: () => string) => {
+  const store = loadMergeBaseStore();
+  const known = store.valueByKey.get(key);
+  if (known !== undefined) return known;
+  const answer = ask();
+  rememberInStore(store, [[key, answer]]);
+  return answer;
+};
+
+const loadRefTips = () =>
+  (refTipByName ??= new Map(
+    fileList(git('for-each-ref', '--format=%(objectname) %(refname)')).map(
+      (line) => line.split(' ').reverse() as [string, string],
+    ),
+  ));
+
+/** Returns the commit a branch, remote branch or full SHA names; anything else gets undefined and skips the store. */
+const shaOfName = (name: string) => {
+  if (SHA_ONLY.test(name)) return name;
+  const tips = loadRefTips();
+  if (tips.has(`refs/tags/${name}`)) return undefined;
+  return tips.get(`refs/heads/${name}`) ?? tips.get(`refs/remotes/${name}`);
+};
+
+const isAncestor = (ancestor: string, descendant: string) => {
+  const ask = () =>
+    String(
+      gitCachedSucceeds('merge-base', '--is-ancestor', ancestor, descendant),
+    );
+  const ancestorSha = shaOfName(ancestor);
+  const descendantSha = shaOfName(descendant);
+  if (!ancestorSha || !descendantSha) return ask() === 'true';
+  return (
+    storedAnswer(`is-ancestor\t${ancestorSha}\t${descendantSha}`, ask) ===
+    'true'
+  );
+};
+const mergeBaseOf = (one: string, other: string) => {
+  const oneSha = shaOfName(one);
+  const otherSha = shaOfName(other);
+  if (!oneSha || !otherSha) return gitCached('merge-base', one, other).trim();
+  const answer = storedAnswer(`merge-base\t${oneSha}\t${otherSha}`, () => {
+    try {
+      return gitCached('merge-base', one, other).trim();
+    } catch {
+      return '';
+    }
+  });
+  if (!answer) throw new Error(`${one} and ${other} share no commit`);
+  return answer;
+};
 // Where the stack leaves the base, so a rebase of the bottom branch keeps the stack off newer base commits.
 const forkOf = (wip: string) => mergeBaseOf(base, wip);
 const forkLabel = (fork: string) =>
   `${cyan(base)} at ${yellow(fork.slice(0, 10))}, where the stack leaves it`;
 const branchExists = (branch: string) =>
-  gitCachedSucceeds('show-ref', '--verify', '--quiet', `refs/heads/${branch}`);
+  loadRefTips().has(`refs/heads/${branch}`);
 const isExtractSource = (branch: string) =>
   branch.startsWith(EXTRACT_SOURCE_PREFIX);
 const extractedNameOf = (source: string) =>
@@ -1834,40 +1927,19 @@ const commitsIn = (range: string): Commit[] =>
 const messageAndAuthorOf = (sha: string) =>
   gitQuiet('show', '-s', '--format=%an%x00%ae%x00%B', sha);
 
-const PATCH_ID_CACHE_FILE = 'stack-plan-patch-ids';
-// Past this many lines the file starts over, which keeps it to a few MB.
-const PATCH_ID_CACHE_MAX_LINES = 50_000;
-// Diff options, SHA, then the patch-id, empty for an empty commit; anything else is a torn write.
-const PATCH_ID_CACHE_LINE = /^([^\t]*\t[0-9a-f]{40,64})\t([0-9a-f]{40,64})?$/;
+// Diff options, SHA, then the patch-id, empty for an empty commit.
+const PATCH_ID_STORE_LINE = new RegExp(`^[^\\t]*\\t${SHA}\\t(?:${SHA})?$`);
+let patchIdStore: LineStore | undefined;
+const loadPatchIdStore = () =>
+  (patchIdStore ??= loadLineStore('stack-plan-patch-ids', PATCH_ID_STORE_LINE));
 
 const patchIdKey = (diffOptions: string[], sha: string) =>
   `${diffOptions.join(' ')}\t${sha}`;
 
-let patchIdCache:
-  { path: string; idByDiffOptionsAndSha: Map<string, string> } | undefined;
-
-/** Returns the per-commit patch-ids saved in the git directory by earlier runs, reading the file once per run. */
-const loadPatchIdCache = () => {
-  if (patchIdCache) return patchIdCache;
-  const path = join(
-    git('rev-parse', '--absolute-git-dir').trim(),
-    PATCH_ID_CACHE_FILE,
-  );
-  let lines = existsSync(path) ? fileList(readFileSync(path, 'utf8')) : [];
-  if (lines.length > PATCH_ID_CACHE_MAX_LINES) {
-    rmSync(path);
-    lines = [];
-  }
-  const idByDiffOptionsAndSha = new Map<string, string>();
-  for (const match of lines.map((line) => PATCH_ID_CACHE_LINE.exec(line)))
-    if (match) idByDiffOptionsAndSha.set(match[1], match[2] ?? '');
-  patchIdCache = { path, idByDiffOptionsAndSha };
-  return patchIdCache;
-};
-
 /** Returns the patch-id of each non-merge commit in the range, in `git log` order; empty commits get none. */
 const patchIdsIn = (range: string, diffOptions: string[] = []) => {
-  const { path: cachePath, idByDiffOptionsAndSha } = loadPatchIdCache();
+  const store = loadPatchIdStore();
+  const idByDiffOptionsAndSha = store.valueByKey;
   const keyOf = (sha: string) => patchIdKey(diffOptions, sha);
   const shas = fileList(gitQuiet('rev-list', '--no-merges', range));
   const uncached = shas.filter((sha) => !idByDiffOptionsAndSha.has(keyOf(sha)));
@@ -1891,16 +1963,14 @@ const patchIdsIn = (range: string, diffOptions: string[] = []) => {
       encoding: 'utf8',
       maxBuffer: 1 << 28,
     });
-    for (const sha of uncached) idByDiffOptionsAndSha.set(keyOf(sha), '');
-    for (const [id, sha] of fileList(output).map((entry) => entry.split(' ')))
-      idByDiffOptionsAndSha.set(keyOf(sha), id);
-    appendFileSync(
-      cachePath,
-      uncached
-        .map(
-          (sha) => `${keyOf(sha)}\t${idByDiffOptionsAndSha.get(keyOf(sha))}\n`,
-        )
-        .join(''),
+    const idOfUncached = new Map(
+      fileList(output).map(
+        (entry) => entry.split(' ').reverse() as [string, string],
+      ),
+    );
+    rememberInStore(
+      store,
+      uncached.map((sha) => [keyOf(sha), idOfUncached.get(sha) ?? '']),
     );
   }
   const idOfSha = new Map<string, string>();
@@ -2554,20 +2624,30 @@ const originState = (
 
 // The reflog finds where a lower copy stood before an amend or rebase rewrote it; the merge-base then falls one rewrite short.
 const forkPointOf = (below: string, extracted: string) => {
-  const mergeBase = mergeBaseOf(below, extracted);
-  try {
-    const forkPoint = gitCached(
-      'merge-base',
-      '--fork-point',
-      below,
-      extracted,
-    ).trim();
-    return forkPoint && isAncestor(mergeBase, forkPoint)
-      ? forkPoint
-      : mergeBase;
-  } catch {
-    return mergeBase;
-  }
+  const ask = () => {
+    const mergeBase = mergeBaseOf(below, extracted);
+    try {
+      const forkPoint = gitCached(
+        'merge-base',
+        '--fork-point',
+        below,
+        extracted,
+      ).trim();
+      return forkPoint && isAncestor(mergeBase, forkPoint)
+        ? forkPoint
+        : mergeBase;
+    } catch {
+      return mergeBase;
+    }
+  };
+  const belowSha = shaOfName(below);
+  const extractedSha = shaOfName(extracted);
+  if (!belowSha || !extractedSha) return ask();
+  // Keyed by name too: the answer reads this branch's reflog.
+  return storedAnswer(
+    `fork-point\t${below}\t${belowSha}\t${extractedSha}`,
+    ask,
+  );
 };
 
 // Where an extracted branch's own commits start: the latest point it shares with the base or a lower extracted copy.
