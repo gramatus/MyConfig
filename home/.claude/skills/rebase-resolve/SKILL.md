@@ -34,6 +34,8 @@ Take a stack-plan reorder from preview to a verified result without handing git 
 
 | Subcommand | Does |
 | --- | --- |
+| `export` | `stack-plan export`, which keeps the earlier plan as `stackplan.txt.bak` |
+| `mode [full\|short]` | `stack-plan mode`: shows the plan's mode, or switches it |
 | `preview [flags]` | `stack-plan preview`, passing the flags through |
 | `start [flags]` | `stack-plan apply -f`, accepting the todo without an editor, then `status` at the first stop. It prints the snapshot's stamp first |
 | `status` | The pre-rebase tip, the commit being picked, the next command, and each unmerged path |
@@ -73,11 +75,12 @@ When the run is over, append `Done: <date>, <the header line of your report>` as
 ## Carrying out a brief
 
 1. **Check each entry against the stack** before touching anything: the commit exists under that subject, and the parts cover it with no hunk left over or listed twice. Where an entry does not fit, stop and report it.
-2. **A move of a whole commit is a placement**: move its `pick` line under the `to:` branch, as the guide's step 2 describes. Where the `to:` branch is new, add its `update-ref refs/heads/<name>` line where the format above places it, with the pick above it.
-3. **For each split, and each move of part of a commit, add a stop line right below the commit's pick**, with a message that starts `restack:` and names the entry: `stop restack: split feat(vending): add the vending-react plugin`.
-4. Run "Before the rebase starts", then `start`. At each `restack:` stop, follow "At a restack stop".
-5. **A move of part of a commit takes a second rebase**, because the part does not exist as a commit until the first rebase has split it out. Once the first rebase verifies, export, move the part's `pick` line under the `to:` branch, adding that branch's `update-ref` line where it is new, and run `preview` and `start` again.
-6. Run "After the rebase" once the last rebase has verified.
+2. **Where an entry's commit already sits in a stack branch, switch the plan to full mode first.** A short-mode export lists only the commits waiting on wip, so such a commit has no `pick` line for its stop or move. Note what `mode` prints, then run `mode full` and `export`. In full mode, `preview` and `start` take the todo from the file, so keep every other line where export put it.
+3. **A move of a whole commit is a placement**: move its `pick` line under the `to:` branch, as the guide's step 2 describes. Where the `to:` branch is new, add its `update-ref refs/heads/<name>` line where the format above places it, with the pick above it.
+4. **For each split, and each move of part of a commit, add a stop line right below the commit's pick**, with a message that starts `restack:` and names the entry: `stop restack: split feat(vending): add the vending-react plugin`.
+5. Run "Before the rebase starts", then `start`. At each `restack:` stop, follow "At a restack stop".
+6. **A move of part of a commit takes a second rebase**, because the part does not exist as a commit until the first rebase has split it out. Once the first rebase verifies, run `export`, move the part's `pick` line under the `to:` branch, adding that branch's `update-ref` line where it is new, and run `preview` and `start` again. In full mode, moving the line also places the part within its new branch, so put it at the end unless the entry says otherwise.
+7. Run "After the rebase" once the last rebase has verified. Where step 2 switched the mode, run `mode` with the mode it noted, so the user's plan is as they left it.
 
 ## Before the rebase starts
 
