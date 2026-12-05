@@ -25,16 +25,20 @@ Organize places the commits waiting untagged on wip into the stack's plan. Revie
 
 **The user typing `/stack-review` approves `stack-plan export`, `stack-plan save -n`, organize's edit of `stackplan.txt` and writing the restack brief, and nothing else.** Run `stack-plan` as `node /home/torgst/scripts/stack-plan.mts <command>`. Run no mutating git verb and no other `stack-plan` command, and write no notes. Saving, previewing and applying the plan stay the user's, and the brief is carried out by `/rebase-resolve`, which only the user can type.
 
-## Locked branches and TMP commits
+## PR branches and TMP commits
 
-**A branch with an open pull request is locked.** No commit moves into or out of it, and no commit on it is split, because either would cost its reviewer a second review. An `__` branch is locked when its extracted copy, its name without `__`, has an open pull request. An `__` branch whose copy has none is not locked. A finding on a locked branch is reported with a fix that leaves the branch as it is, or with none.
+**A PR branch is one with an open pull request.** An `__` branch counts as one when its extracted copy, its name without `__`, has an open pull request, and not otherwise.
+
+**No commit moves out of a PR branch, and no commit on it is split**, because its reviewer would review it again. A finding there is reported with a fix that leaves the branch as it is, or with none.
+
+**A small commit that belongs on a PR branch is a suggestion, never a placement or a brief entry.** Only the user knows whether the branch is about to be reviewed, which keeps it as it is, or will not be reviewed soon, which makes a small addition right. Organize and review place such a commit as if the PR branch were not there, and the report suggests the plan line that would put it on the PR branch. A large commit, or one that changes what the branch's summary says, goes where it is placed with no suggestion.
 
 **A commit whose subject starts with `TMP` stays at the tip of wip, and neither mode considers it.** Organize places it in the wip section, between the last `update-ref` line and the untagged marker. Review leaves it out of every check. A TMP commit found on a stack branch is a placement finding whose move goes to wip.
 
 ## Read the stack
 
 1. Read the order and the base as [commit-placement.md](../../guides/commit-placement.md) → "Reading the stack" says. The wip branch on top is out of scope.
-2. Mark the locked branches, from `gh pr list --state open --json number,headRefName,baseRefName`. Where `gh` fails, say so once, and treat every branch as locked for the run.
+2. Mark the PR branches, from `gh pr list --state open --json number,headRefName,baseRefName`. Where `gh` fails, say so once, and treat every branch as a PR branch for the run.
 3. For each branch, bottom first, read its commits with `git log --stat --format='%h %s%n%b' <branch below>..<branch>`. Read a commit's diff with `git show <sha>` where its subject and files leave its purpose unclear.
 4. **Write each branch's summary: the one-line title its pull request would carry.** Every placement and check below measures the branch against that line.
 
@@ -43,7 +47,7 @@ Organize places the commits waiting untagged on wip into the stack's plan. Revie
 1. **Look for a live brief** at `.agent-context/active-work-context/restack-brief.md`. A brief whose last line does not start `Done:` belongs to an unfinished `/rebase-resolve` run, so stop and ask the user before going on.
 2. Run `stack-plan export`. It copies the user's `stackplan.txt` to `stackplan.txt.bak`, which is what makes the edit below safe.
 3. **Place each pick below the untagged marker.** Read its commit as step 3 of "Read the stack" does, apply [commit-placement.md](../../guides/commit-placement.md), and move its line above the `update-ref` of the branch whose summary it fits. Leave the commits already placed where they are: a wrong placement among them is a review finding.
-4. **Never place a commit in a locked branch.** A commit whose topic is a locked branch's goes to the lowest unlocked branch on that topic, or to a new one.
+4. **Never place a commit in a PR branch.** A commit on a PR branch's topic goes to the lowest other branch on that topic, or to a new one. Where it is small, the report suggests the PR branch, per "PR branches and TMP commits".
 5. **Group commits that fit no branch into new branches**, one per topic, each as a new `update-ref refs/heads/<name>` line above the existing branches. Name the branch the way the stack names its branches. Order the new branches so each one stands alone with only the branches below it.
 6. **A commit whose hunks serve two topics stays a single pick at the branch of its larger part.** Review's two-topics check writes the split.
 7. **Leave a commit untagged where its topic stays unclear** after reading its diff, and list it in the report.
@@ -64,7 +68,7 @@ In the default run, review the stack as the organized plan will build it: each b
 
 ## The restack brief
 
-**Write each split and each commit move into the brief**, in the format [rebase-resolve](../rebase-resolve/SKILL.md) → "The restack brief" defines, overwriting a finished one. A move of a whole commit takes a `move:` entry whose one part is the commit. A move of a TMP commit off a stack branch names wip in its `to:` line. No entry touches a locked branch.
+**Write each split and each commit move into the brief**, in the format [rebase-resolve](../rebase-resolve/SKILL.md) → "The restack brief" defines, overwriting a finished one. A move of a whole commit takes a `move:` entry whose one part is the commit. A move of a TMP commit off a stack branch names wip in its `to:` line. No entry touches a PR branch.
 
 **Branch-level findings stay in the report**: a reorder, a branch merged or split, and a need to drop with `stack-plan needs <branch> --clear <needs to keep>`. Give each as the plan-file line to move or the command to run, per the guide's step 2.
 
@@ -74,5 +78,5 @@ Where there are no entries, write no brief.
 
 - **Header:** whether the stack holds together, which branches have findings, and what the user does next. After organize, that is `sp preview` to look at the plan. With a brief, it is `/rebase-resolve`, which applies the saved plan and carries out the brief in one run.
 - **Organize:** where organize ran, one line per branch that got commits, naming them by subject, then each new branch with its summary and commits, then the commits left untagged and why.
-- **Body:** one numbered item per branch in the range, bottom first, opening with its summary, its pull request number and whether it is locked. A branch without findings gets that line only. Each finding under it takes `F1`, `F2` and so on across the whole report. It names the check, the commits by subject and the move: a brief entry, or for a branch-level finding the plan line or command. Where a suggested move has a cost, such as a conflict it would likely bring, say so.
+- **Body:** one numbered item per branch in the range, bottom first, opening with its summary and any pull request number. A branch without findings gets that line only. A PR branch's item ends with the small commits suggested for it, each with the plan line that would move it there. Each finding under it takes `F1`, `F2` and so on across the whole report. It names the check, the commits by subject and the move: a brief entry, or for a branch-level finding the plan line or command. Where a suggested move has a cost, such as a conflict it would likely bring, say so.
 - **Unclear:** what the review could not decide, such as a commit whose topic its subject and diff leave open. Leave this section out when it is empty.
