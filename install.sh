@@ -199,10 +199,11 @@ git config --global rebase.updateRefs true
 git config --global rebase.missingCommitsCheck error
 git config --global rerere.enabled true
 git config --global rerere.autoupdate false
-# Carries scripts/stack-plan's target and stop notes onto rewritten commits; the value pattern keeps a rerun from adding duplicates.
-# The stop ref is a glob because git warns on every rewrite about a plain ref that does not exist yet.
+# Carries scripts/stack-plan's target, stop and reword notes onto rewritten commits; the value pattern keeps a rerun from adding duplicates.
+# The stop and reword refs are globs because git warns on every rewrite about a plain ref that does not exist yet.
 git config --global notes.rewriteRef refs/notes/target '^refs/notes/target$'
 git config --global notes.rewriteRef 'refs/notes/stackplan-stop*' '^refs/notes/stackplan-stop\*$'
+git config --global notes.rewriteRef 'refs/notes/stackplan-reword*' '^refs/notes/stackplan-reword\*$'
 
 if [ -e "/mnt/c/Program Files/Git/ucrt64/bin/git-credential-manager.exe" ]; then
   echo "############### Routing git credentials through the Windows GCM wrapper ###############"

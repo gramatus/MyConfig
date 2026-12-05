@@ -76,6 +76,7 @@ export const makeRepo = (t: TestContext): Repo => {
       '  defaultBranch = main',
       '[notes]',
       '  rewriteRef = refs/notes/target',
+      '  rewriteRef = refs/notes/stackplan-reword*',
       '[rebase]',
       '  updateRefs = true',
       '  missingCommitsCheck = error',

@@ -7,6 +7,7 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -16,6 +17,7 @@ import { dirname, join } from 'node:path';
 
 const NOTES_REF = 'refs/notes/target';
 const STOP_NOTES_REF = 'refs/notes/stackplan-stop';
+const REWORD_NOTES_REF = 'refs/notes/stackplan-reword';
 const UNTAGGED_MARKER =
   '# ---- untagged: move each line above the update-ref of its branch ----';
 const EXPORTED_AT_PREFIX = '# exported-at: ';
@@ -32,6 +34,7 @@ const ADOPTED_PREFIX = '# adopted: ';
 const MOVED_MARKER = '>>> [moved]';
 const ADOPTED_MARKER = '>>> [adopted]';
 const STOP_MARKER = '>>> [break]';
+const REWORD_MARKER = '>>> [reword]';
 const LOCAL_MARKER = '>>> [local]';
 const COPY_MARKER = '>>> [copy]';
 const MOVED_BRANCH_MARKER = '>>> [moved branch]';
@@ -440,26 +443,105 @@ const readBranchStops = (branches: string[]) =>
     }),
   );
 
-// A stop after a commit is a note, which notes.rewriteRef carries across a rebase like the placement note.
-const readCommitStops = (line: Commit[]) => {
-  const stops = new Map<string, string>();
+/** Returns the notes under `ref` on the commits in `line`, by SHA. */
+const readNotesOn = (ref: string, line: Commit[]) => {
+  const notes = new Map<string, string>();
   const inLine = new Set(line.map((commit) => commit.sha));
   let listing: string;
   try {
-    listing = git('notes', `--ref=${STOP_NOTES_REF}`, 'list');
+    listing = git('notes', `--ref=${ref}`, 'list');
   } catch {
-    return stops;
+    return notes;
   }
   for (const row of listing.split('\n')) {
     const sha = words(row)[1];
     if (sha && inLine.has(sha))
-      stops.set(
-        sha,
-        git('notes', `--ref=${STOP_NOTES_REF}`, 'show', sha).trim(),
-      );
+      notes.set(sha, git('notes', `--ref=${ref}`, 'show', sha).trim());
   }
-  return stops;
+  return notes;
 };
+
+// A stop after a commit is a note, which notes.rewriteRef carries across a rebase like the placement note.
+const readCommitStops = (line: Commit[]) => readNotesOn(STOP_NOTES_REF, line);
+
+// A saved reword is a note holding the new message, carried across a rebase like a stop.
+const readRewords = (line: Commit[]) => readNotesOn(REWORD_NOTES_REF, line);
+const firstLine = (message: string) => message.split('\n')[0];
+// git notes and git commit may each tidy whitespace, so only the text decides whether a reword has landed.
+const messageText = (message: string) =>
+  message
+    .split('\n')
+    .map((text) => text.trimEnd())
+    .join('\n')
+    .trim();
+
+type RewordFile = {
+  name: string;
+  path: string;
+  first: string;
+  message: string;
+};
+const rewordsDir = () => join(dirname(planPath()), 'rewords');
+const readRewordFiles = (): RewordFile[] => {
+  if (!existsSync(rewordsDir())) return [];
+  return readdirSync(rewordsDir())
+    .filter((name) => name.endsWith('.txt'))
+    .sort()
+    .map((name) => {
+      const path = join(rewordsDir(), name);
+      const [first = '', ...body] = readFileSync(path, 'utf8').split('\n');
+      return {
+        name,
+        path,
+        first: first.trim(),
+        message: messageText(body.join('\n')),
+      };
+    });
+};
+
+/** Returns the commit a reword file names, or why it names none; a stale SHA falls back to a unique subject. */
+const rewordTarget = (file: RewordFile, candidates: Commit[], wip: string) => {
+  const [verb, arg = ''] = words(file.first);
+  if (verb !== 'reword' || !arg)
+    return 'line 1 must be reword <sha>, with the new message below it';
+  if (!file.message) return 'the new message below line 1 is empty';
+  if (
+    !/^[0-9a-f]{4,40}$/.test(arg) ||
+    !gitSucceeds('rev-parse', '--verify', '--quiet', `${arg}^{commit}`)
+  )
+    return `${arg} is not a commit`;
+  const sha = tipOf(`${arg}^{commit}`);
+  const named = candidates.find((commit) => commit.sha === sha);
+  if (named) return named;
+  const subject = gitQuiet('show', '-s', '--format=%s', sha).trim();
+  const bySubject = candidates.filter((commit) => commit.subject === subject);
+  if (bySubject.length === 1) return bySubject[0];
+  const scope = `${base}..${wip}`;
+  return bySubject.length
+    ? `${arg} is not in ${scope}, and ${bySubject.length} commits there have its subject`
+    : `${arg} is not in ${scope}, and no commit there has its subject`;
+};
+
+// fixup -C takes its message from a commit, so the new message goes on a commit with the target's tree that no branch holds.
+const rewordCommit = (target: Commit, message: string): Commit => ({
+  sha: gitQuiet(
+    'commit-tree',
+    `${target.sha}^{tree}`,
+    '-p',
+    target.sha,
+    '-m',
+    message,
+    '--no-gpg-sign',
+  ).trim(),
+  subject: firstLine(message),
+  branches: [],
+  note: '',
+});
+
+const printReword = (commit: Commit, message: string) =>
+  console.log(
+    `${yellow('reword')}${commitLine(commit)}\n    →  ${firstLine(message)}`,
+  );
 
 // A commit picked in from outside the stack, as a rebase todo may pick any commit; git branch -m carries it along.
 const adoptKey = (branch: string) => `branch.${branch}.stackAdopt`;
@@ -4206,19 +4288,28 @@ const exportPlan = () => {
     );
   const stopLine = (message?: string) =>
     message ? [`${STOP_MARKER} stop ${message}`] : [];
+  const rewords = readRewords(line);
+  const rewordMarker = (commit: Commit) =>
+    rewords.has(commit.sha) ? `${REWORD_MARKER} ` : '';
   const linesOf = (commits: Commit[], marker = '') =>
     commits
       .filter((commit) => !folding.has(commit.sha))
       .flatMap((commit) => [
-        pickLine(commit, marker),
+        pickLine(commit, `${marker}${rewordMarker(commit)}`),
         ...foldLines(commit),
         ...stopLine(commitStops.get(commit.sha)),
       ]);
-  // Short mode lists no commit that stays put, so a stop after one shows as a comment, and save leaves it as it is.
+  // Short mode lists no commit that stays put, so a stop or reword on one shows as a comment, and save leaves it as it is.
   const stopComment = (commit: Commit) =>
     commitStops.has(commit.sha)
       ? [
           `# stop after ${commit.sha.slice(0, 10)} ${commit.subject}: ${commitStops.get(commit.sha)}`,
+        ]
+      : [];
+  const rewordComment = (commit: Commit) =>
+    rewords.has(commit.sha)
+      ? [
+          `# reword ${commit.sha.slice(0, 10)} ${commit.subject} → ${firstLine(rewords.get(commit.sha)!)}`,
         ]
       : [];
   for (const commit of waiting) {
@@ -4259,7 +4350,7 @@ const exportPlan = () => {
     '# A pick belongs to the first update-ref below it. Picks between the last update-ref and',
     `# the untagged marker stay on ${wip}. Move picks, reorder update-refs or add one for a`,
     '# new branch, then run: stack-plan preview, then stack-plan apply',
-    `# ${MOVED_MARKER}, ${ADOPTED_MARKER}, ${STOP_MARKER} and the branch markers show what was saved at export; save ignores them.`,
+    `# ${MOVED_MARKER}, ${ADOPTED_MARKER}, ${STOP_MARKER}, ${REWORD_MARKER} and the branch markers show what was saved at export; save ignores them.`,
     '# A pick of a commit from outside the stack adopts it: apply cherry-picks it into that branch.',
     '# stop <message> pauses the next apply there and prints the message: right above an',
     '# update-ref or the untagged marker at the end of that branch, else after the pick above it.',
@@ -4354,6 +4445,7 @@ const exportPlan = () => {
     const inBranch = full
       ? linesOf(ownCommits)
       : ownCommits.flatMap((commit) => [
+          ...rewordComment(commit),
           ...foldLines(commit),
           ...stopComment(commit),
         ]);
@@ -4401,8 +4493,9 @@ const exportPlan = () => {
     : '';
   const adoptedTotal = [...adopted.values()].flat().length;
   const adoptedCount = adoptedTotal ? ` · ${adoptedTotal} adopted` : '';
+  const rewordCount = rewords.size ? ` · ${rewords.size} reworded` : '';
   console.log(
-    `${waiting.length} waiting · ${waiting.length - untagged.length} placed${inBranches}${leavingCount}${adoptedCount}${folded} · ${branches.length} stack branches`,
+    `${waiting.length} waiting · ${waiting.length - untagged.length} placed${inBranches}${leavingCount}${adoptedCount}${folded}${rewordCount} · ${branches.length} stack branches`,
   );
   for (const sha of adoptedMissing)
     attention(
@@ -4672,6 +4765,22 @@ const savePlan = () => {
     }
   }
 
+  const rewording: { file: RewordFile; target: Commit }[] = [];
+  for (const file of readRewordFiles()) {
+    const target = rewordTarget(file, listable, wip);
+    const where = `rewords/${file.name}`;
+    if (typeof target === 'string') errors.push(`${where}: ${target}`);
+    else if (folded.has(target.sha))
+      errors.push(
+        `${where}: ${target.sha.slice(0, 10)} folds into the pick above it, so reword that commit instead`,
+      );
+    else if (rewording.some((other) => other.target.sha === target.sha))
+      errors.push(
+        `${where}: another reword file names ${target.sha.slice(0, 10)}`,
+      );
+    else rewording.push({ file, target });
+  }
+
   heading(dryRun ? 'Save (dry run)' : 'Save');
   if (errors.length) {
     bad('no notes written');
@@ -4795,6 +4904,29 @@ const savePlan = () => {
       `adopted commits ${dryRun ? 'would change' : 'changed'} in ${adoptionsChanged} branch${adoptionsChanged === 1 ? '' : 'es'}`,
     );
 
+  // Once stored, the note is the reword, so the file goes and export marks the commit instead.
+  for (const { file, target } of rewording) {
+    printReword(target, file.message);
+    if (dryRun) continue;
+    git(
+      'notes',
+      `--ref=${REWORD_NOTES_REF}`,
+      'add',
+      '-f',
+      '-m',
+      file.message,
+      target.sha,
+    );
+    rmSync(file.path);
+  }
+  if (rewording.length)
+    good(
+      `${countOf(rewording.length, 'reword')} ${dryRun ? 'would be saved' : 'saved'} as notes${dryRun ? '' : ', and the files deleted'}`,
+    );
+  const rewords = readRewords(history);
+  for (const { file, target } of rewording)
+    rewords.set(target.sha, file.message);
+
   const unplaced = pending.filter(
     (commit) => addedSinceExport.has(commit.sha) && !listed.has(commit.sha),
   );
@@ -4827,6 +4959,7 @@ const savePlan = () => {
     steps: full ? steps : undefined,
     stops: { branches: branchStops, commits: commitStops, listed },
     adopted: adoptions,
+    rewords,
   };
 };
 
@@ -4936,17 +5069,20 @@ const verifyRebase = () => {
   const foldGroups = words(readHeader(FOLDED_PREFIX) ?? '').map((pair) =>
     pair.split('>'),
   );
-  const foldShas = foldGroups.flat();
+  const foldShas = foldGroups.flatMap(([folded, target]) => [folded, target]);
   const foldSubjects = new Set(
-    foldGroups.flatMap(([folded, target]) => {
+    foldGroups.flatMap(([folded, target, kind]) => {
       const subject = gitQuiet('log', '-1', '--format=%s', target).trim();
-      // fixup -C keeps an amend! commit's message without its first line.
+      // fixup -C keeps an amend! commit's message without its first line, and a reword's whole.
       const [first, ...body] = gitQuiet('log', '-1', '--format=%B', folded)
         .trim()
         .split('\n');
-      const amended = first.startsWith('amend!')
-        ? body.find((line) => line.trim())?.trim()
-        : undefined;
+      const amended =
+        kind === 'reword'
+          ? first
+          : first.startsWith('amend!')
+            ? body.find((line) => line.trim())?.trim()
+            : undefined;
       return amended ? [subject, amended] : [subject];
     }),
   );
@@ -5279,8 +5415,24 @@ const tidyAfterRebase = (wip: string, cutBranches: string[]) => {
     );
   }
 
-  // A note on a commit now in the branch it names has done its job; the pre-rebase commits keep their copies.
   const { line, branches, branchOf } = readStack(wip);
+  // A reword is one-shot like a stop: once its commit carries the new message, the note goes.
+  const landedRewords = [...readRewords(line)]
+    .filter(
+      ([sha, message]) =>
+        messageText(gitQuiet('log', '-1', '--format=%B', sha)) ===
+        messageText(message),
+    )
+    .map(([sha]) => sha);
+  if (landedRewords.length) {
+    if (!dryRun)
+      git('notes', `--ref=${REWORD_NOTES_REF}`, 'remove', ...landedRewords);
+    good(
+      `${countOf(landedRewords.length, 'reword')} ${dryRun ? 'would be cleared' : 'cleared'}, each one applied by this rebase`,
+    );
+  }
+
+  // A note on a commit now in the branch it names has done its job; the pre-rebase commits keep their copies.
   const stackOrder = desiredOrder(branches);
   const landed = line.filter(
     (commit) =>
@@ -5373,6 +5525,7 @@ type Rebase = {
   rebaseBase: string;
   stops: string[];
   adopted: string[];
+  reworded: string[];
 };
 
 const printAdoptions = (order: string[], adopted: Map<string, Commit[]>) => {
@@ -5395,7 +5548,13 @@ const newTodo = () => {
     todo.push(...stopLines(key));
     stops.push(key);
   };
-  return { todo, sequence, pick, stops, stop };
+  const reworded: string[] = [];
+  const reword = (target: Commit, message: string) => {
+    const commit = rewordCommit(target, message);
+    pick(commit, '', 'amend');
+    reworded.push(commit.sha);
+  };
+  return { todo, sequence, pick, stops, stop, reworded, reword };
 };
 
 const printStops = (stops: Stops, keys: string[], line: Commit[]) => {
@@ -5454,14 +5613,17 @@ const shortRebase = (wip: string, planned?: Planned): Rebase | undefined => {
     moved.has(into.sha) ? into.note : (branchOf.get(into.sha) ?? wip),
   );
   const stops = stopsFor(line, [...order, wip], planned);
-  // A stop needs its branch in the todo, so it counts as a change to that branch.
+  const rewords = planned?.rewords ?? readRewords(line);
+  const commitLandsIn = (sha: string) => {
+    const commit = line.find((candidate) => candidate.sha === sha);
+    if (!commit || folding.has(sha)) return [];
+    return moved.has(sha) ? [commit.note] : [branchOf.get(sha) ?? wip];
+  };
+  // A stop or a reword needs its branch in the todo, so it counts as a change to that branch.
   const stopsLandIn = [
     ...stops.branches.keys(),
-    ...[...stops.commits.keys()].flatMap((sha) => {
-      const commit = line.find((candidate) => candidate.sha === sha);
-      if (!commit || folding.has(sha)) return [];
-      return moved.has(sha) ? [commit.note] : [branchOf.get(sha) ?? wip];
-    }),
+    ...[...stops.commits.keys()].flatMap(commitLandsIn),
+    ...[...rewords.keys()].flatMap(commitLandsIn),
   ];
   const changes = (branch: string) =>
     moves.some((commit) => commit.note === branch) ||
@@ -5497,16 +5659,32 @@ const shortRebase = (wip: string, planned?: Planned): Rebase | undefined => {
       line.find((commit) => commit.sha === sha)!,
       into,
     );
+  for (const [sha, message] of rewords)
+    printReword(
+      line.find((commit) => commit.sha === sha)!,
+      message,
+    );
   printOrderChanges(branches, order);
   console.log(
     `${bold('base')}  ${first === 0 ? forkLabel(rebaseBase) : cyan(rebaseBase)}`,
   );
 
-  const { todo, sequence, pick, stops: stopKeys, stop } = newTodo();
+  const {
+    todo,
+    sequence,
+    pick,
+    stops: stopKeys,
+    stop,
+    reworded,
+    reword,
+  } = newTodo();
+  // The reword goes after every fold, so its message wins over an amend!'s.
   const pickWithFolds = (commit: Commit, marker = '') => {
     pick(commit, marker);
     for (const fold of foldsInto(commit))
       pick(fold, '', folding.get(fold.sha)!.verb);
+    const message = rewords.get(commit.sha);
+    if (message) reword(commit, message);
     if (stops.commits.has(commit.sha)) stop(`c:${commit.sha}`);
   };
   const unfolded = (commits: Commit[]) =>
@@ -5535,7 +5713,14 @@ const shortRebase = (wip: string, planned?: Planned): Rebase | undefined => {
   if (stops.branches.has(wip)) stop(`b:${wip}`);
   printStops(stops, stopKeys, line);
   const adoptedShas = [...adopted.values()].flat().map((commit) => commit.sha);
-  return { todo, sequence, rebaseBase, stops: stopKeys, adopted: adoptedShas };
+  return {
+    todo,
+    sequence,
+    rebaseBase,
+    stops: stopKeys,
+    adopted: adoptedShas,
+    reworded,
+  };
 };
 
 // Full mode: the plan's own steps are the todo, from the last commit where they still match history.
@@ -5580,6 +5765,12 @@ const fullRebase = (
         steps.slice(0, at + 1).findLastIndex((step) => isPickOf(step)),
       ),
     );
+  // A reword folds into its commit, so the rebase starts at that commit at the latest.
+  const rewords = planned.rewords;
+  for (const sha of rewords.keys()) {
+    const at = steps.findIndex((step) => isPickOf(step, sha));
+    if (at >= 0) kept = Math.min(kept, at);
+  }
   // A fold needs the commit it folds into inside the todo, so the rebase starts below that commit.
   while (kept > 0 && folds(steps[kept])) kept--;
   if (kept === steps.length && kept === current.length) {
@@ -5619,22 +5810,38 @@ const fullRebase = (
       target,
     );
   warnUnmatched(foldsBySubject(line).unmatched);
+  for (const [sha, message] of rewords)
+    printReword(
+      line.find((commit) => commit.sha === sha)!,
+      message,
+    );
   printOrderChanges(branches, order);
   console.log(
     `${bold('base')}  ${lastCommit ? commitLine(lastCommit).trim() : forkLabel(rebaseBase)}`,
   );
 
-  const { todo, sequence, pick, stops: stopKeys, stop } = newTodo();
-  // A commit's stop waits for its folds, so it goes in before the next pick or update-ref.
+  const {
+    todo,
+    sequence,
+    pick,
+    stops: stopKeys,
+    stop,
+    reworded,
+    reword,
+  } = newTodo();
+  // A commit's reword and stop wait for its folds, so they go in before the next pick or update-ref.
+  let rewordAfter: Commit | undefined;
   let stopAfter: string | undefined;
-  const placeStop = () => {
+  const closePick = () => {
+    if (rewordAfter) reword(rewordAfter, rewords.get(rewordAfter.sha)!);
+    rewordAfter = undefined;
     if (stopAfter) stop(`c:${stopAfter}`);
     stopAfter = undefined;
   };
   let sectionStart = 0;
   for (const step of steps.slice(kept)) {
     if ('pick' in step) {
-      if (step.verb === 'pick') placeStop();
+      if (step.verb === 'pick') closePick();
       const movesBranch =
         step.verb === 'pick' && was(step.pick) !== goes(step.pick);
       const marker = adoptedShas.includes(step.pick.sha)
@@ -5643,21 +5850,30 @@ const fullRebase = (
           ? `${MOVED_MARKER} `
           : '';
       pick(step.pick, marker, step.verb);
+      if (step.verb === 'pick' && rewords.has(step.pick.sha))
+        rewordAfter = step.pick;
       if (step.verb === 'pick' && stops.commits.has(step.pick.sha))
         stopAfter = step.pick.sha;
       continue;
     }
-    placeStop();
+    closePick();
     if (stops.branches.has(step.updateRef)) stop(`b:${step.updateRef}`);
     const marker = branchMarker(step.updateRef, branches, order);
     if (marker) todo.splice(sectionStart, 0, marker);
     todo.push(`update-ref refs/heads/${step.updateRef}`, '');
     sectionStart = todo.length;
   }
-  placeStop();
+  closePick();
   if (stops.branches.has(wip)) stop(`b:${wip}`);
   printStops(stops, stopKeys, line);
-  return { todo, sequence, rebaseBase, stops: stopKeys, adopted: adoptedShas };
+  return {
+    todo,
+    sequence,
+    rebaseBase,
+    stops: stopKeys,
+    adopted: adoptedShas,
+    reworded,
+  };
 };
 
 const applyStack = (planned?: Planned, preview = dryRun) => {
@@ -5702,12 +5918,12 @@ const applyStack = (planned?: Planned, preview = dryRun) => {
       'No stackplan.txt to record the pre-rebase tip in; run stack-plan export first',
     );
 
-  // Each fold as <folded>><target>; range-diff may report either one as dropped, so verify accepts both.
+  // Each fold as <folded>><target>, and a reword as <message commit>><target>>reword; verify accepts either SHA as dropped.
   const folded: string[] = [];
   sequence.forEach(({ commit, fold }, index) => {
     if (fold)
       folded.push(
-        `${commit.sha}>${sequence.findLast((replay, at) => at < index && !replay.fold)!.commit.sha}`,
+        `${commit.sha}>${sequence.findLast((replay, at) => at < index && !replay.fold)!.commit.sha}${rebase.reworded.includes(commit.sha) ? '>reword' : ''}`,
       );
   });
   recordPreRebase(tipOf(wip), folded);
@@ -5718,12 +5934,12 @@ const applyStack = (planned?: Planned, preview = dryRun) => {
   runRebase(
     todo,
     ['rebase', '-i', '--update-refs', rebaseBase],
-    rebase.adopted,
+    [...rebase.adopted, ...rebase.reworded],
   );
 };
 
-/** Runs the rebase with the planned todo in place of git's, then verifies; `adopted` may be picked though git's todo lacks them. */
-const runRebase = (todo: string[], args: string[], adopted: string[] = []) => {
+/** Runs the rebase with the planned todo in place of git's, then verifies; `outside` may be picked though git's todo lacks them. */
+const runRebase = (todo: string[], args: string[], outside: string[] = []) => {
   const todoPath = join(
     git('rev-parse', '--absolute-git-dir').trim(),
     'stack-plan-todo',
@@ -5746,7 +5962,7 @@ const runRebase = (todo: string[], args: string[], adopted: string[] = []) => {
       GIT_SEQUENCE_EDITOR: editor,
       STACK_PLAN_EDITOR: reviewEditor,
       STACK_PLAN_TODO: todoPath,
-      STACK_PLAN_ADOPTED: adopted.join(' '),
+      STACK_PLAN_OUTSIDE: outside.join(' '),
       ...(noEdit ? NO_EDIT_ENV : {}),
     },
   });
@@ -5774,7 +5990,7 @@ const editTodo = (todoPath: string) => {
   const planned = readFileSync(process.env.STACK_PLAN_TODO ?? '', 'utf8');
   const plannedShas = picksIn(planned);
   const accountedShas = [...plannedShas, ...dropsIn(planned)];
-  const adopted = words(process.env.STACK_PLAN_ADOPTED ?? '');
+  const outside = words(process.env.STACK_PLAN_OUTSIDE ?? '');
   const original = readFileSync(todoPath, 'utf8');
   const gitShas = picksIn(original);
   const inGitTodo = (sha: string) =>
@@ -5783,7 +5999,7 @@ const editTodo = (todoPath: string) => {
     .filter((abbrev) => !accountedShas.some((sha) => sha.startsWith(abbrev)))
     .map((abbrev) => `${abbrev} is in git's todo but not in the plan`);
   const unexpected = plannedShas.filter(
-    (sha) => !inGitTodo(sha) && !adopted.includes(sha),
+    (sha) => !inGitTodo(sha) && !outside.includes(sha),
   );
   problems.push(
     ...unexpected.map(
@@ -5869,6 +6085,7 @@ const declareNeeds = ([name, ...needed]: string[]) => {
 const SNAPSHOT_REFS = 'refs/stackplan-snapshot';
 const SNAPSHOTS_KEPT = 10;
 const SNAPSHOT_CONFIG = /^(stackplan\..*|branch\..*\.stack[a-z]*)$/i;
+const SNAPSHOT_NOTES_REFS = [NOTES_REF, STOP_NOTES_REF, REWORD_NOTES_REF];
 
 type Snapshot = {
   stamp: string;
@@ -5954,9 +6171,9 @@ const takeSnapshot = () => {
       snapshotBranches(wip).map((branch) => [branch, tipOf(branch)]),
     ),
     notes: Object.fromEntries(
-      [NOTES_REF, STOP_NOTES_REF]
-        .filter((ref) => gitSucceeds('rev-parse', '--verify', '-q', ref))
-        .map((ref) => [ref, tipOf(ref)]),
+      SNAPSHOT_NOTES_REFS.filter((ref) =>
+        gitSucceeds('rev-parse', '--verify', '-q', ref),
+      ).map((ref) => [ref, tipOf(ref)]),
     ),
     config: snapshotConfig(),
     plan: existsSync(planPath()) ? readFileSync(planPath(), 'utf8') : undefined,
@@ -6049,7 +6266,7 @@ const restoreSnapshot = (stamp?: string) => {
   git('reset', '--keep', snapshot.branches[wip]);
   for (const [branch, sha] of Object.entries(snapshot.branches))
     if (branch !== wip) git('update-ref', `refs/heads/${branch}`, sha);
-  for (const ref of [NOTES_REF, STOP_NOTES_REF]) {
+  for (const ref of SNAPSHOT_NOTES_REFS) {
     const sha = snapshot.notes[ref];
     if (sha) git('update-ref', ref, sha);
     else if (gitSucceeds('rev-parse', '--verify', '-q', ref))

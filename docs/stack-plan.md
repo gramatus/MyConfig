@@ -34,6 +34,8 @@ To move a commit that sits in the wrong stack branch, add a `pick` line for it a
 
 To cherry-pick a commit from outside the stack into a branch, add a `pick` line for it above that branch's `update-ref`. "Adopting a commit from outside the stack" under step 2 has the rest.
 
+To give a commit a new message, write a reword file, as "Rewording a commit" under step 2 describes. The next `preview` or `apply` picks it up.
+
 To have the next `apply` pause somewhere with a reminder, add a `stop <message>` line there. Right above a branch's `update-ref`, it pauses at the end of that branch. "Stops" under step 2 has the rest.
 
 The usual round is `export`, edit, `preview`, `apply`, `verify`. `save` alone is rarely needed, because `preview` and `apply` both save first.
@@ -52,7 +54,7 @@ Notes rather than a `Target:` trailer in the commit message, because a note sits
 
 `install.sh` sets these globally. Each one matters for a reason the script cannot show:
 
-- `notes.rewriteRef refs/notes/target` and `notes.rewriteRef 'refs/notes/stackplan-stop*'` — git copies a note onto the rewritten commit on rebase and amend only for refs named here. Without the first, every rebase leaves the notes behind on the old SHAs, and the plan is lost the first time something below the commit moves. Without the second, a stop after a commit is lost the same way. The second is a glob because git warns on every rebase about a plain ref name that does not exist yet, and the stop ref exists only once a stop has been saved.
+- `notes.rewriteRef refs/notes/target`, `notes.rewriteRef 'refs/notes/stackplan-stop*'` and `notes.rewriteRef 'refs/notes/stackplan-reword*'` — git copies a note onto the rewritten commit on rebase and amend only for refs named here. Without the first, every rebase leaves the notes behind on the old SHAs, and the plan is lost the first time something below the commit moves. Without the others, a stop after a commit or a saved reword is lost the same way. Those two are globs because git warns on every rebase about a plain ref name that does not exist yet, and each ref exists only once a stop or a reword has been saved.
 - `rebase.updateRefs true` — the rebase todo gets an `update-ref` line per stacked branch, and the plan file borrows that shape.
 - `rebase.missingCommitsCheck error` — a todo that leaves a commit out stops the rebase instead of dropping the commit.
 - `rerere.enabled true` and `rerere.autoupdate false` — a conflict resolved once is replayed into the file on the next attempt, but left unstaged, so the rebase still stops and the replay gets a look before `git add`. A wrong replay is the risk, and step 4 says how to undo one. `stack-plan verify` below catches one that slipped through, for a rebase that only moves commits.
@@ -195,6 +197,32 @@ Git runs the first `exec` when the rebase reaches the stop, whoever ran the reba
 Git records no rewrite for a commit amended at a `break`, so the amended commit loses its placement note. That only shows for a commit staying on wip, which the next export lists as untagged again.
 
 A stop is one-shot. Once a rebase has got past it and `verify` passes, `verify` removes it. An aborted rebase keeps it for the next `apply`. `cut`, `sync` and `extract` build their own todos and ignore stops.
+
+#### Rewording a commit
+
+A reword file gives a commit a new message, in either mode. It lives in `.agent-context/active-work-context/rewords/`, one `.txt` file per commit, with any name. Line 1 is `reword <sha>`, and the full new message follows it:
+
+```text
+reword 3a1c9e0b2d
+feat(hooks): block compound shell commands
+
+The guard refuses `;`, `&&` and pipes, and names the shape that passes.
+```
+
+Writing the file is all it takes, so an agent can prepare a reword without commit rights. `save`, which `preview` and `apply` run first, reads every file in the folder. It finds the commit by its SHA among the commits since the base. If a rebase has rewritten that commit since, the SHA still names the old commit. `save` then takes the one commit since the base with the same subject. It stores the message as a note in `refs/notes/stackplan-reword` on that commit, then deletes the file. `save -n` and `preview -n` read the file and store nothing.
+
+`save` refuses the whole plan, as for any other problem, and leaves the files in place, when a file:
+
+- has no `reword <sha>` line, or no message below it
+- names a commit outside the stack whose subject no commit since the base has, or several have
+- names a commit folded into the pick above it
+- names the same commit as another file
+
+Export marks a commit with a saved reword `>>> [reword]` after its hash. In short mode, a commit that stays in its branch has no line, so export shows the reword as a `# reword <sha> <old subject> → <new subject>` comment. `preview` lists each reword with its old and new subject.
+
+`apply` writes the new message onto a commit that has the target's tree and the target as parent, with `git commit-tree`. No branch holds that commit. A `fixup -C` line for it goes after the target's pick and after any folds into the target. The new message therefore wins over an `amend!`. The target's branch counts as changed. The reworded commit keeps its author and its tree. `verify` counts the reword's range-diff entries under "from folds", and once it passes it removes the note from every commit that now carries its new message.
+
+To call off a saved reword before `apply`, remove the note: `git notes --ref=refs/notes/stackplan-reword remove <sha>`.
 
 #### Adopting a commit from outside the stack
 
@@ -473,7 +501,7 @@ stack-plan snapshot
 stack-plan restore
 ```
 
-A snapshot records everything a rebase or an extract can move, so one command can put it all back: the tip of the wip branch, of every stack branch and of each extracted copy that exists, both notes refs, the `stackplan.*` and `branch.*.stack*` config, and the plan file. Every rebase stack-plan starts takes one first, `apply`, `cut`, `sync` and `extract --from-copy` alike, and so does `prepare`. A rebase started with `sp apply` that goes wrong halfway can therefore always be undone, also after an agent has worked on it.
+A snapshot records everything a rebase or an extract can move, so one command can put it all back: the tip of the wip branch, of every stack branch and of each extracted copy that exists, the placement, stop and reword notes, the `stackplan.*` and `branch.*.stack*` config, and the plan file. Every rebase stack-plan starts takes one first, `apply`, `cut`, `sync` and `extract --from-copy` alike, and so does `prepare`. A rebase started with `sp apply` that goes wrong halfway can therefore always be undone, also after an agent has worked on it.
 
 Each tip is kept as a ref, `refs/stackplan-snapshot/<stamp>/heads/<branch>`, with the notes beside it under `…/notes/`. The refs keep the old commits from being collected, and one branch can be put back by hand with `git branch -f <branch> refs/stackplan-snapshot/<stamp>/heads/<branch>`. What a ref cannot hold, the checked-out branch, the config and the plan, sits in a manifest at `.agent-context/active-work-context/snapshots/<stamp>.json`. The latest ten snapshots are kept, and each new one drops the oldest beyond that. `snapshot --list` shows them, and `snapshot --drop <stamp>...` removes them.
 
@@ -490,4 +518,5 @@ Each tip is kept as a ref, `refs/stackplan-snapshot/<stamp>/heads/<branch>`, wit
 - The stack order: `stackplan.order` and, while a branch waits to be created, `stackplan.new`, in the repository's git config.
 - The stops: `branch.<name>.stackStop` in the repository's git config for a stop at a branch's end, and `refs/notes/stackplan-stop` for a stop after a commit.
 - The adoptions: `branch.<name>.stackAdopt` in the repository's git config, until the `verify` after they are picked in.
+- The rewords: files in `.agent-context/active-work-context/rewords/` until `save` reads them, then notes in `refs/notes/stackplan-reword` until the `verify` after they are applied.
 - The script: [`scripts/stack-plan.mts`](../scripts/stack-plan.mts), with `scripts/stack-plan` linking to it.
