@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Drives a stack-plan rebase for the rebase-resolve skill: one subcommand per step the agent may take.
-// Usage: rebase.mts preview|start|status|continue|abort|verify|git [args]; ../SKILL.md says when to run each.
+// Usage: rebase.mts preview|start|status|continue|abort|verify|compare|git [args]; ../SKILL.md says when to run each.
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -242,6 +242,8 @@ const COMMANDS: Record<string, (args: string[]) => void> = {
   continue: continueRebase,
   abort,
   verify: passThrough('verify'),
+  compare: (args) =>
+    process.exit(run('stack-plan', ['restore', '-n', ...args])),
   git: gitPassThrough,
 };
 
