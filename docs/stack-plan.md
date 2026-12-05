@@ -27,6 +27,8 @@ How to use `scripts/stack-plan` to decide which stacked branch each commit on a 
 | `sp mark <b>...` | Renames each branch to its `__` name, carrying its notes and the saved order along, and exports the plan with them as one block. Add `-n` to see what it will do. |
 | `sp unmark <__b>...` | Undoes `mark`: deletes each extracted copy once it holds the same commits, renames the branch back, and puts it just above the `__` block. Add `-n` to see what it will do, and `-f` to delete a copy that differs. |
 | `sp mode full` | Makes export list every commit, for reordering like a rebase todo. `short` switches back. |
+| `sp snapshot` | Records every stack branch, wip, the notes, the config and the plan. Every rebase takes one first. |
+| `sp restore` | Puts everything back as the latest snapshot had it. Add `-n` to compare only. |
 
 To move a commit that sits in the wrong stack branch, add a `pick` line for it above the right branch's `update-ref`. In full mode its line is already there, so move that line instead.
 
@@ -461,9 +463,28 @@ Given `__` branches, `cut` drops only those, wherever they sit, rather than ever
 
 `--apply` then runs `git rebase -i --update-refs --empty=drop --onto <base> <fork>`, where `<fork>` is where the stack leaves the base. The todo has a `drop` line for each commit of the named branches and leaves out their `update-ref` lines, so those branches keep their old tips. It refuses on a finding, and `-f` (`--anyway`) drops regardless. It records a `# cut:` line whose old range starts at the fork, and a `# cut-runs:` line holding the old and new ends of each run of branches it keeps. `verify` then range-diffs each run on its own, so the dropped commits never reach range-diff, where a large one such as a fixtures refresh can take many minutes to pair. It runs the same two checks on the real result, the net change again run by run. Once they pass, it removes the named branches from `stackplan.order`. It then rebuilds every extracted copy that sat on the copy of a cut branch, as `extract` does, along with the copies chained above them. It leaves a copy alone where its extra commits pair with source commits by subject, as in `extract`'s rebuild. It lists each pair and names `stack-plan extract`, whose check shows the replacement before `--apply` makes it. Last, it prints the `git branch -D` that deletes the cut branches and their extracted copies. `verify --dry-run` only reports the rebuilds. The rebuild moves local branches only, so a rebuilt copy's PR needs a force push, and a PR whose base was a merged copy needs its base changed by hand.
 
+### 9. Snapshot and restore
+
+```shell
+stack-plan snapshot
+```
+
+```shell
+stack-plan restore
+```
+
+A snapshot records everything a rebase or an extract can move, so one command can put it all back: the tip of the wip branch, of every stack branch and of each extracted copy that exists, both notes refs, the `stackplan.*` and `branch.*.stack*` config, and the plan file. Every rebase stack-plan starts takes one first, `apply`, `cut`, `sync` and `extract --from-copy` alike, and so does `prepare`. A rebase started with `sp apply` that goes wrong halfway can therefore always be undone, also after an agent has worked on it.
+
+Each tip is kept as a ref, `refs/stackplan-snapshot/<stamp>/heads/<branch>`, with the notes beside it under `…/notes/`. The refs keep the old commits from being collected, and one branch can be put back by hand with `git branch -f <branch> refs/stackplan-snapshot/<stamp>/heads/<branch>`. What a ref cannot hold, the checked-out branch, the config and the plan, sits in a manifest at `.agent-context/active-work-context/snapshots/<stamp>.json`. The latest ten snapshots are kept, and each new one drops the oldest beyond that. `snapshot --list` shows them, and `snapshot --drop <stamp>...` removes them.
+
+`restore` takes the latest snapshot, or the one whose stamp it is given. It resets the checked-out wip branch with `git reset --keep`, which refuses to overwrite uncommitted changes, so a refusal changes nothing. It then moves every other recorded branch back, recreating any that was deleted, and puts back the notes, the config and the plan file. A branch made since the snapshot is left in place, because it may hold work, and restore prints the `git branch -D` that deletes it. It refuses while a rebase is in progress, so run `git rebase --abort` first, and while another branch than the snapshot's wip is checked out.
+
+`restore -n` changes nothing and compares instead. It lists each branch that moved, was deleted or was made since, and the `git diff --stat` between the snapshot's wip and the current one. An empty stat means the tip holds the same code as before, whatever happened to the commits below it. That is the check to read after a rework that should keep the code, such as splitting a commit or moving part of one to another branch.
+
 ## Where things live
 
 - The plan: `.agent-context/active-work-context/stackplan.txt` in the repository it was exported from, plus `stackplan.txt.bak`. It is gitignored scratch.
+- The snapshots: refs under `refs/stackplan-snapshot/`, and a manifest per snapshot in `.agent-context/active-work-context/snapshots/`.
 - The rebase log: `stackplan-rebases.log` beside the plan, one `[yymmdd hhmm] <sha>` line per rebase `stack-plan apply` ran, newest first. Each SHA is the wip tip from before that rebase, the one to hand `git restore --source=` to go back.
 - The notes: `refs/notes/target`, shared across worktrees. Notes stay local, because the default push refspec leaves `refs/notes/*` out.
 - The stack order: `stackplan.order` and, while a branch waits to be created, `stackplan.new`, in the repository's git config.

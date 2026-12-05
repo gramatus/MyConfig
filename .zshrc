@@ -177,12 +177,24 @@ _stack_plan() {
         'mark:rename branches to their __ names and export the plan with them as one block'
         'unmark:undo mark, deleting each extracted copy that matches its source'
         'mode:show or set what export lists'
+        'snapshot:record the stack, the notes, the config and the plan so restore can put them back'
+        'restore:put back what a snapshot recorded, the latest by default'
     )
     if (( CURRENT == 2 )); then
         _describe 'command' commands
         return
     fi
-    [[ $words[2] == prepare ]] && return
+    if [[ $words[2] == snapshot || $words[2] == restore ]]; then
+        local -a stamps=(${(fu)"$(git for-each-ref --format='%(refname)' refs/stackplan-snapshot 2>/dev/null | cut -d/ -f3)"})
+        local -a snapflags=('(-n --dry-run)'{-n,--dry-run}'[only compare with the snapshot]')
+        [[ $words[2] == snapshot ]] && snapflags=('--list[show the snapshots]' '--drop[remove the named snapshots]')
+        shift words
+        (( CURRENT-- ))
+        _arguments '(-b --base)'{-b,--base}'[base ref, default origin/main]:ref:_stack_plan_refs' \
+            $snapflags \
+            "*:stamp:(${stamps})"
+        return
+    fi
     if [[ $words[2] == cut ]]; then
         shift words
         (( CURRENT-- ))

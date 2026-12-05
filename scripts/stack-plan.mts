@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Moves commits waiting on the current branch into stack branches, and reorders or adds those branches.
-// Usage: stack-plan export|save|preview|apply|continue|prepare|verify|cut|sync|extract|extractable|mark|needs|mode [-b <ref>] [-n] [-f]; run without arguments for details.
+// Usage: stack-plan export|save|preview|apply|continue|prepare|verify|cut|sync|extract|extractable|mark|needs|mode|snapshot|restore [-b <ref>] [-n] [-f]; run without arguments for details.
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
@@ -9,6 +9,7 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -135,6 +136,11 @@ const USAGE = [
   '  needs <branch> <needed>...  record that the branch needs the others below it, which extractable and extract',
   '               then chain it with; --clear forgets what it recorded, and naming no others shows it',
   '  mode [full|short]  show or set what export lists: full is every commit, short only the waiting ones',
+  '  snapshot     record every stack branch, wip, the extracted copies, the notes, the stack-plan config and the plan;',
+  '               every rebase stack-plan starts takes one first, and the latest ten are kept;',
+  '               --list shows them, and --drop <stamp>... removes them',
+  '  restore [<stamp>]  put back everything the snapshot recorded, the latest one by default;',
+  '               -n only compares the branches and the wip tree with it',
 ].join('\n');
 
 const EXPANSIONS: Record<string, string[]> = {
@@ -156,7 +162,7 @@ const ALLOWED_FLAGS: Record<string, string[]> = {
   apply: ['--base', '--anyway', '--no-edit'],
   continue: ['--base', '--no-edit'],
   todo: [],
-  prepare: [],
+  prepare: ['--base'],
   verify: ['--base', '--dry-run'],
   cut: ['--base', '--apply', '--anyway', '--merged', '--no-edit'],
   sync: ['--base', '--apply', '--anyway', '--no-fetch', '--no-edit'],
@@ -173,6 +179,8 @@ const ALLOWED_FLAGS: Record<string, string[]> = {
   unmark: ['--base', '--dry-run', '--anyway'],
   needs: ['--base', '--clear'],
   mode: ['full', 'short'],
+  snapshot: ['--base', '--list', '--drop'],
+  restore: ['--base', '--dry-run'],
 };
 
 const [given = '', ...args] = process.argv.slice(2);
@@ -194,6 +202,7 @@ const cutTargets: string[] = [];
 const branchesToMark: string[] = [];
 const needsArgs: string[] = [];
 const fromCopyTargets: string[] = [];
+const snapshotTargets: string[] = [];
 // Commands starting with _ are git's callbacks during a rebase, with arguments of their own.
 if (!command.startsWith('_')) {
   const allowed =
@@ -216,6 +225,11 @@ if (!command.startsWith('_')) {
       needsArgs.push(rest[i]);
     else if (command === 'extract' && !rest[i].startsWith('-'))
       fromCopyTargets.push(rest[i]);
+    else if (
+      (command === 'snapshot' || command === 'restore') &&
+      !rest[i].startsWith('-')
+    )
+      snapshotTargets.push(rest[i]);
     else if (!allowed.includes(rest[i]))
       usageError(`${rest[i]} does not apply to ${given}`);
   }
@@ -244,6 +258,13 @@ if (!command.startsWith('_')) {
     usageError('--from-copy needs the __ branches to take from their copies');
   if (!fromCopy && fromCopyTargets.length)
     usageError('extract takes branch names only with --from-copy');
+  if (
+    command === 'snapshot' &&
+    rest.includes('--drop') !== snapshotTargets.length > 0
+  )
+    usageError('snapshot takes stamps only with --drop, and --drop needs them');
+  if (command === 'restore' && snapshotTargets.length > 1)
+    usageError('restore takes at most one snapshot stamp');
   if (fromCopy && rest.includes('--rebase'))
     usageError('--rebase does not apply to --from-copy');
   const rebasesWithApply = ['cut', 'sync'].includes(command) || fromCopy;
@@ -573,6 +594,12 @@ const prepareRebase = () => {
   good(
     `recorded ${yellow(sha.slice(0, 10))} as the pre-rebase tip of ${cyan(wip)}`,
   );
+  // Verify needs no base, so a base that does not resolve costs only the snapshot.
+  try {
+    announceSnapshot(takeSnapshot());
+  } catch (error) {
+    attention(`no snapshot taken: ${(error as Error).message}`);
+  }
   console.log('Rebase by hand, then run: stack-plan verify');
 };
 
@@ -5702,6 +5729,7 @@ const runRebase = (todo: string[], args: string[], adopted: string[] = []) => {
     'stack-plan-todo',
   );
   writeFileSync(todoPath, todo.join('\n'));
+  announceSnapshot(takeSnapshot());
   const reviewEditor = git('var', 'GIT_SEQUENCE_EDITOR').trim();
   const editor = `node ${shellQuote(realpathSync(process.argv[1]))} _todo`;
   heading('Rebase');
@@ -5838,6 +5866,230 @@ const declareNeeds = ([name, ...needed]: string[]) => {
   for (const need of declared) console.log(cyan(need));
 };
 
+const SNAPSHOT_REFS = 'refs/stackplan-snapshot';
+const SNAPSHOTS_KEPT = 10;
+const SNAPSHOT_CONFIG = /^(stackplan\..*|branch\..*\.stack[a-z]*)$/i;
+
+type Snapshot = {
+  stamp: string;
+  checkedOut: string;
+  branches: Record<string, string>;
+  notes: Record<string, string>;
+  config: [string, string][];
+  plan?: string;
+};
+
+const snapshotsDir = () => join(dirname(planPath()), 'snapshots');
+const manifestPath = (stamp: string) => join(snapshotsDir(), `${stamp}.json`);
+
+const snapshotStamps = () =>
+  [
+    ...new Set(
+      git('for-each-ref', '--format=%(refname)', SNAPSHOT_REFS)
+        .split('\n')
+        .filter(Boolean)
+        .map((ref) => ref.slice(SNAPSHOT_REFS.length + 1).split('/')[0]),
+    ),
+  ].sort();
+
+const newStamp = () => {
+  const now = new Date();
+  const two = (n: number) => String(n).padStart(2, '0');
+  const stamp = `${two(now.getFullYear() % 100)}${two(now.getMonth() + 1)}${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`;
+  const taken = new Set(snapshotStamps());
+  let unique = stamp;
+  for (let n = 2; taken.has(unique); n++) unique = `${stamp}-${n}`;
+  return unique;
+};
+
+const snapshotConfig = (): [string, string][] => {
+  let listing: string;
+  try {
+    listing = git('config', '--local', '-z', '--get-regexp', '.');
+  } catch {
+    return [];
+  }
+  return listing
+    .split('\0')
+    .filter(Boolean)
+    .map((entry) => {
+      const split = entry.indexOf('\n');
+      return [entry.slice(0, split), entry.slice(split + 1)] as [
+        string,
+        string,
+      ];
+    })
+    .filter(([key]) => SNAPSHOT_CONFIG.test(key));
+};
+
+// The wip branch, every stack branch, and each extracted copy that exists: everything a rebase or extract moves.
+const snapshotBranches = (wip: string) => {
+  const stack = readStack(wip).branches;
+  const copies = stack
+    .filter(isExtractSource)
+    .map(extractedNameOf)
+    .filter(branchExists);
+  return [wip, ...stack, ...copies];
+};
+
+const dropSnapshot = (stamp: string) => {
+  for (const ref of git(
+    'for-each-ref',
+    '--format=%(refname)',
+    `${SNAPSHOT_REFS}/${stamp}`,
+  )
+    .split('\n')
+    .filter(Boolean))
+    git('update-ref', '-d', ref);
+  rmSync(manifestPath(stamp), { force: true });
+};
+
+const takeSnapshot = () => {
+  const wip = currentBranch();
+  const stamp = newStamp();
+  const snapshot: Snapshot = {
+    stamp,
+    checkedOut: wip,
+    branches: Object.fromEntries(
+      snapshotBranches(wip).map((branch) => [branch, tipOf(branch)]),
+    ),
+    notes: Object.fromEntries(
+      [NOTES_REF, STOP_NOTES_REF]
+        .filter((ref) => gitSucceeds('rev-parse', '--verify', '-q', ref))
+        .map((ref) => [ref, tipOf(ref)]),
+    ),
+    config: snapshotConfig(),
+    plan: existsSync(planPath()) ? readFileSync(planPath(), 'utf8') : undefined,
+  };
+  for (const [branch, sha] of Object.entries(snapshot.branches))
+    git('update-ref', `${SNAPSHOT_REFS}/${stamp}/heads/${branch}`, sha);
+  for (const [ref, sha] of Object.entries(snapshot.notes))
+    git(
+      'update-ref',
+      `${SNAPSHOT_REFS}/${stamp}/notes/${ref.slice('refs/notes/'.length)}`,
+      sha,
+    );
+  mkdirSync(snapshotsDir(), { recursive: true });
+  writeFileSync(manifestPath(stamp), `${JSON.stringify(snapshot, null, 2)}\n`);
+  for (const old of snapshotStamps().slice(0, -SNAPSHOTS_KEPT))
+    dropSnapshot(old);
+  return snapshot;
+};
+
+const announceSnapshot = (snapshot: Snapshot) =>
+  console.log(
+    `snapshot ${bold(snapshot.stamp)}: ${Object.keys(snapshot.branches).length} branches; stack-plan restore puts them back`,
+  );
+
+const readSnapshot = (stamp?: string): Snapshot => {
+  const chosen = stamp ?? snapshotStamps().at(-1);
+  if (!chosen) throw new Error('No snapshot; run stack-plan snapshot first');
+  if (!existsSync(manifestPath(chosen)))
+    throw new Error(
+      `No manifest for snapshot ${chosen} at ${manifestPath(chosen)}; its refs under ${SNAPSHOT_REFS}/${chosen} still hold the tips`,
+    );
+  return JSON.parse(readFileSync(manifestPath(chosen), 'utf8')) as Snapshot;
+};
+
+const listSnapshots = () => {
+  heading('Snapshots');
+  const stamps = snapshotStamps();
+  if (!stamps.length) console.log('none');
+  for (const stamp of stamps) {
+    const manifest = existsSync(manifestPath(stamp))
+      ? readSnapshot(stamp)
+      : undefined;
+    console.log(
+      `${bold(stamp)}  ${manifest ? `${cyan(manifest.checkedOut)}, ${Object.keys(manifest.branches).length} branches` : 'refs only, no manifest'}`,
+    );
+  }
+};
+
+// Shows how the branches and the wip tree differ from the snapshot; an empty stat means the tip holds the same code.
+const compareWithSnapshot = (snapshot: Snapshot, current: string[]) => {
+  heading(`Compared with snapshot ${snapshot.stamp}`);
+  for (const [branch, sha] of Object.entries(snapshot.branches)) {
+    if (!branchExists(branch))
+      attention(
+        `${cyan(branch)} deleted since, at ${yellow(sha.slice(0, 10))}`,
+      );
+    else if (tipOf(branch) !== sha)
+      console.log(
+        `  ${cyan(branch)}  ${yellow(sha.slice(0, 10))} → ${yellow(tipOf(branch).slice(0, 10))}`,
+      );
+  }
+  const added = current.filter((branch) => !(branch in snapshot.branches));
+  for (const branch of added) attention(`${cyan(branch)} made since`);
+  const wipBefore = snapshot.branches[snapshot.checkedOut];
+  const stat = branchExists(snapshot.checkedOut)
+    ? git('diff', '--stat', wipBefore, snapshot.checkedOut).trimEnd()
+    : '';
+  if (stat) {
+    attention(`the tree of ${cyan(snapshot.checkedOut)} differs:`);
+    console.log(stat);
+  } else good(`the tree of ${cyan(snapshot.checkedOut)} matches the snapshot`);
+  return added;
+};
+
+const restoreSnapshot = (stamp?: string) => {
+  const snapshot = readSnapshot(stamp);
+  const wip = snapshot.checkedOut;
+  const current = branchExists(wip) ? snapshotBranches(wip) : [];
+  const added = compareWithSnapshot(snapshot, current);
+  if (dryRun) return;
+  if (rebaseInProgress())
+    throw new Error(
+      'A rebase is in progress; finish it or run git rebase --abort, then restore',
+    );
+  if (!gitSucceeds('symbolic-ref', '-q', 'HEAD') || currentBranch() !== wip)
+    throw new Error(`Check out ${wip} first; the snapshot was taken there`);
+
+  heading('Restore');
+  // reset --keep refuses to overwrite uncommitted changes, so it goes first and a refusal changes nothing.
+  git('reset', '--keep', snapshot.branches[wip]);
+  for (const [branch, sha] of Object.entries(snapshot.branches))
+    if (branch !== wip) git('update-ref', `refs/heads/${branch}`, sha);
+  for (const ref of [NOTES_REF, STOP_NOTES_REF]) {
+    const sha = snapshot.notes[ref];
+    if (sha) git('update-ref', ref, sha);
+    else if (gitSucceeds('rev-parse', '--verify', '-q', ref))
+      git('update-ref', '-d', ref);
+  }
+  for (const key of new Set(snapshotConfig().map(([key]) => key)))
+    git('config', '--local', '--unset-all', key);
+  for (const [key, value] of snapshot.config)
+    git('config', '--local', '--add', key, value);
+  if (snapshot.plan !== undefined) {
+    mkdirSync(dirname(planPath()), { recursive: true });
+    writeFileSync(planPath(), snapshot.plan);
+  }
+  good(
+    `restored ${Object.keys(snapshot.branches).length} branches, the notes, the stack-plan config and the plan to snapshot ${snapshot.stamp}`,
+  );
+  if (added.length) {
+    console.log(
+      'Branches made since the snapshot are left in place. To delete them:',
+    );
+    console.log(`  git branch -D ${added.join(' ')}`);
+  }
+};
+
+const snapshotCommand = () => {
+  if (rest.includes('--list')) return listSnapshots();
+  if (rest.includes('--drop')) {
+    heading('Drop');
+    const known = new Set(snapshotStamps());
+    for (const stamp of snapshotTargets) {
+      if (!known.has(stamp)) throw new Error(`No snapshot ${stamp}`);
+      dropSnapshot(stamp);
+      good(`dropped snapshot ${stamp}`);
+    }
+    return;
+  }
+  heading('Snapshot');
+  announceSnapshot(takeSnapshot());
+};
+
 const setMode = () => {
   const [wanted] = rest;
   if (wanted === 'full') git('config', MODE_KEY, 'full');
@@ -5879,6 +6131,8 @@ try {
   else if (command === 'mark') markBranches(branchesToMark);
   else if (command === 'unmark') unmarkBranches(branchesToMark);
   else if (command === 'needs') declareNeeds(needsArgs);
+  else if (command === 'snapshot') snapshotCommand();
+  else if (command === 'restore') restoreSnapshot(snapshotTargets[0]);
   else if (command === '_todo') editTodo(args[0]);
   else if (command === '_break') breakBeforeFirstPick(args[0]);
   else if (command === '_stop') stopHere(args[0]);
