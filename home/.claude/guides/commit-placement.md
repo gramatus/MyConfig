@@ -1,6 +1,6 @@
 # Commit placement
 
-How to tell that a commit sits on the wrong branch of a stack. `/rebase-resolve` applies this to the commits a plan moves, before the rebase. `/stack-review` applies it to every commit in the stack, after the rebases.
+How to tell that a commit sits on the wrong branch of a stack. `/rebase-resolve` applies this to the commits a plan moves, before the rebase. `/stack-review` applies it when it places untagged commits into the plan, and to every commit in the stack when it reviews.
 
 ## Reading the stack
 
@@ -20,4 +20,4 @@ The list is illustrative, not exhaustive:
 
 ## Not a sign
 
-**Code the commit uses from a higher branch is not a sign of wrong placement.** Moving a concept below the code it was written on is an ordinary reorder. Whether the commit still works at its new position is a separate question. `/rebase-resolve` asks it as the feasibility check before the move, and `/stack-review` asks it as the standing-alone check after.
+**Code the commit uses from a higher branch is not a sign of wrong placement.** Moving a concept below the code it was written on is an ordinary reorder. Whether the commit still works at its new position is a separate question. `/rebase-resolve` asks it as the feasibility check before the move, and `/stack-review` asks it as its standing-alone check.

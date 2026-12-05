@@ -1,6 +1,7 @@
 ---
 name: stack-review
-description: Review a finished stack of branches as the pull requests a reviewer will meet - one topic each, standing alone, in an order that reads - and report which commits or branches to move. Typed only, run after the rebases are done.
+description: Organize the untagged wip commits into a proposed stack plan, then review the stack as the pull requests a reviewer will meet - one topic each, standing alone, in an order that reads - and write a restack brief for the splits and moves it finds. Typed only, because typing it approves the plan export and the files it writes.
+argument-hint: '[organize | review] [<from> [<to>]]'
 disable-model-invocation: true
 ---
 
@@ -8,36 +9,70 @@ disable-model-invocation: true
 
 ARGUMENTS: $ARGUMENTS
 
-When the `ARGUMENTS:` line is not expanded, use the user's invocation text. Arguments name the range as `<from> [<to>]`, two branches from the stack. With none, the range is the whole stack.
+When the `ARGUMENTS:` line is not expanded, use the user's invocation text. An optional first word picks the mode. Any other arguments name the review's range as `<from> [<to>]`, two branches from the stack. With none, the range is the whole stack.
 
-Judge whether the stack is a set of branches that makes sense, after `/rebase-resolve` has put each commit where the plan said. CI cannot answer this, and `/stack-check` answers the CI question, so run this one first: a stack whose shape is about to change is not worth testing. `/repos/MyConfig/docs/stack-plan.md` describes the stack and its saved order.
+| Invocation | Does |
+| --- | --- |
+| `/stack-review` | Organize, then review the stack as the organized plan will build it |
+| `/stack-review organize` | Organize only |
+| `/stack-review review [<from> [<to>]]` | Review the branches as they stand |
+
+Organize places the commits waiting untagged on wip into the stack's plan. Review judges whether the stack is a set of branches that makes sense, which CI cannot answer. `/stack-check` answers the CI question, so run this one first: a stack whose shape is about to change is not worth testing. `/repos/MyConfig/docs/stack-plan.md` describes the stack, the plan file and its saved order.
 
 **Name every branch by its name, and every commit by its subject, in anything the user reads.** A sha may follow as a second handle, never stand alone.
 
-**This command reports only.** Run no mutating git verb, and leave stackplan.txt and the notes under `refs/notes/target` alone. A move is the user's, made with stack-plan and carried out with `/rebase-resolve`.
+## What typing this command approves
+
+**The user typing `/stack-review` approves `stack-plan export`, `stack-plan save -n`, organize's edit of `stackplan.txt` and writing the restack brief, and nothing else.** Run `stack-plan` as `node /home/torgst/scripts/stack-plan.mts <command>`. Run no mutating git verb and no other `stack-plan` command, and write no notes. Saving, previewing and applying the plan stay the user's, and the brief is carried out by `/rebase-resolve`, which only the user can type.
+
+## Locked branches and TMP commits
+
+**A branch with an open pull request is locked.** No commit moves into or out of it, and no commit on it is split, because either would cost its reviewer a second review. An `__` branch is locked when its extracted copy, its name without `__`, has an open pull request. An `__` branch whose copy has none is not locked. A finding on a locked branch is reported with a fix that leaves the branch as it is, or with none.
+
+**A commit whose subject starts with `TMP` stays at the tip of wip, and neither mode considers it.** Organize places it in the wip section, between the last `update-ref` line and the untagged marker. Review leaves it out of every check. A TMP commit found on a stack branch is a placement finding whose move goes to wip.
 
 ## Read the stack
 
 1. Read the order and the base as [commit-placement.md](../../guides/commit-placement.md) → "Reading the stack" says. The wip branch on top is out of scope.
-2. Mark each branch with an open pull request, from `gh pr list --state open --json number,headRefName`. Where `gh` fails, say so once and mark none.
-3. For each branch in the range, bottom first, read its commits with `git log --stat --format='%h %s%n%b' <branch below>..<branch>`. Read a commit's diff with `git show <sha>` where its subject and files leave its purpose unclear.
-4. **Write each branch's summary: the one-line title its pull request would carry.** Every check below measures the branch against that line.
+2. Mark the locked branches, from `gh pr list --state open --json number,headRefName,baseRefName`. Where `gh` fails, say so once, and treat every branch as locked for the run.
+3. For each branch, bottom first, read its commits with `git log --stat --format='%h %s%n%b' <branch below>..<branch>`. Read a commit's diff with `git show <sha>` where its subject and files leave its purpose unclear.
+4. **Write each branch's summary: the one-line title its pull request would carry.** Every placement and check below measures the branch against that line.
 
-## The checks
+## Organize
 
-Run each check on every branch in the range. Read the branches outside the range only for comparison.
+1. **Look for a live brief** at `.agent-context/active-work-context/restack-brief.md`. A brief whose last line does not start `Done:` belongs to an unfinished `/rebase-resolve` run, so stop and ask the user before going on.
+2. Run `stack-plan export`. It copies the user's `stackplan.txt` to `stackplan.txt.bak`, which is what makes the edit below safe.
+3. **Place each pick below the untagged marker.** Read its commit as step 3 of "Read the stack" does, apply [commit-placement.md](../../guides/commit-placement.md), and move its line above the `update-ref` of the branch whose summary it fits. Leave the commits already placed where they are: a wrong placement among them is a review finding.
+4. **Never place a commit in a locked branch.** A commit whose topic is a locked branch's goes to the lowest unlocked branch on that topic, or to a new one.
+5. **Group commits that fit no branch into new branches**, one per topic, each as a new `update-ref refs/heads/<name>` line above the existing branches. Name the branch the way the stack names its branches. Order the new branches so each one stands alone with only the branches below it.
+6. **A commit whose hunks serve two topics stays a single pick at the branch of its larger part.** Review's two-topics check writes the split.
+7. **Leave a commit untagged where its topic stays unclear** after reading its diff, and list it in the report.
+8. Run `stack-plan save -n`. Where it refuses the file, fix the line it names and run it again.
+
+## Review
+
+In the default run, review the stack as the organized plan will build it: each branch's commits are the ones it holds plus the picks organize placed above its `update-ref`. With `review`, review the branches as they stand. Run each check on every branch in the range, and read the branches outside the range only for comparison.
 
 1. **Cohesion.** A summary that needs "and" to cover the branch is two topics. Name the commits behind each topic.
 2. **Placement.** Apply [commit-placement.md](../../guides/commit-placement.md) to every commit, not just the ones the last plan moved.
-3. **Split concepts.** A concept may start on one branch and finish on a higher one. Look for a commit on a higher branch that completes code a lower branch's commit created, on the lower branch's topic. The lower branch then ships its summary half done. Report it where the lower branch's summary would be false without the higher commit.
-4. **Standing alone.** Each branch has to make sense with only itself and the branches below it. Look for a name the branch uses that only a higher branch adds: a symbol, a file, a link target, a skill, a command or a config key. `git log -S'<name>' --format='%h %s' <base>..<top>` finds the commit that adds it. `git cat-file -e <branch>:<path>` checks a link target. The build catches a missing symbol, never a dangling link in prose, so check both.
-5. **Churn.** A higher branch may rewrite or revert what a lower one added. For each file a branch adds or changes, `git log --format='%h %s' <branch>..<top> -- <file>` lists the later commits on it. Read those that remove lines the branch added. Report where a large part of the branch's change never ships, because its reviewer reviews code a later branch replaces.
-6. **Grain.** A branch whose topics have nothing to do with each other may need a split. A branch whose summary is a part of its neighbour's may need a merge. Report a grain finding only with a concrete split or merge.
+3. **Two topics in one commit.** A commit whose hunks serve two branches' topics is a split. Name each part's files or hunks and the branch it belongs on.
+4. **Split concepts.** A concept may start on one branch and finish on a higher one. Look for a commit on a higher branch that completes code a lower branch's commit created, on the lower branch's topic. The lower branch then ships its summary half done. Report it where the lower branch's summary would be false without the higher commit.
+5. **Standing alone.** Each branch has to make sense with only itself and the branches below it. Look for a name the branch uses that only a higher branch adds: a symbol, a file, a link target, a skill, a command or a config key. `git log -S'<name>' --format='%h %s' <base>..<top>` finds the commit that adds it. `git cat-file -e <branch>:<path>` checks a link target. The build catches a missing symbol, never a dangling link in prose, so check both.
+6. **Needs that one piece of code holds up.** A branch needs another where `stack-plan needs <branch>` records it, or where its pull request stacks on another one's. Where a need rests on one small piece of code, such as a helper, a type or a config key, name the piece and the branch it could move to, the dependent one or a new branch at the bottom, so the need goes away. Put needs pointing in several directions first, because one move can free several branches. Prefer a move that removes a stacked pull request over one that only removes a merge-after note.
+7. **Churn.** A higher branch may rewrite or revert what a lower one added. For each file a branch adds or changes, `git log --format='%h %s' <branch>..<top> -- <file>` lists the later commits on it. Read those that remove lines the branch added. Report where a large part of the branch's change never ships, because its reviewer reviews code a later branch replaces.
+8. **Grain.** A branch whose topics have nothing to do with each other may need a split. A branch whose summary is a part of its neighbour's may need a merge. Report a grain finding only with a concrete split or merge.
 
-**A move into or out of a branch with an open pull request costs its reviewer a second review.** Say so on any finding that suggests one, and prefer a fix that keeps the reviewed branch as it is.
+## The restack brief
+
+**Write each split and each commit move into the brief**, in the format [rebase-resolve](../rebase-resolve/SKILL.md) → "The restack brief" defines, overwriting a finished one. A move of a whole commit takes a `move:` entry whose one part is the commit. A move of a TMP commit off a stack branch names wip in its `to:` line. No entry touches a locked branch.
+
+**Branch-level findings stay in the report**: a reorder, a branch merged or split, and a need to drop with `stack-plan needs <branch> --clear <needs to keep>`. Give each as the plan-file line to move or the command to run, per the guide's step 2.
+
+Where there are no entries, write no brief.
 
 ## The report
 
-- **Header:** whether the stack holds together, and which branches have findings.
-- **Body:** one numbered item per branch in the range, bottom first, opening with its summary and any pull request number. A branch without findings gets that line only. Each finding under it takes `F1`, `F2` and so on across the whole report. It names the check, the commits by subject and the move: the branch a commit belongs on, a split, a merge or a reorder. Where a suggested move has a cost, such as a conflict it would likely bring or a reviewer it would affect, say so.
+- **Header:** whether the stack holds together, which branches have findings, and what the user does next. After organize, that is `sp preview` to look at the plan. With a brief, it is `/rebase-resolve`, which applies the saved plan and carries out the brief in one run.
+- **Organize:** where organize ran, one line per branch that got commits, naming them by subject, then each new branch with its summary and commits, then the commits left untagged and why.
+- **Body:** one numbered item per branch in the range, bottom first, opening with its summary, its pull request number and whether it is locked. A branch without findings gets that line only. Each finding under it takes `F1`, `F2` and so on across the whole report. It names the check, the commits by subject and the move: a brief entry, or for a branch-level finding the plan line or command. Where a suggested move has a cost, such as a conflict it would likely bring, say so.
 - **Unclear:** what the review could not decide, such as a commit whose topic its subject and diff leave open. Leave this section out when it is empty.
