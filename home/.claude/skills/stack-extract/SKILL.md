@@ -1,7 +1,7 @@
 ---
 name: stack-extract
 description: Find the ready stack branches that could leave the stack as pull requests of their own, check that each still builds without the branches below it, then mark them as __ branches and extract them on the user's word. Typed only, because typing it approves the worktree operations, checks, renames and extract its scripts perform.
-argument-hint: <last-ready-branch> | no-checks <last-ready-branch> | mark | extract
+argument-hint: <last-ready-branch> | checks <last-ready-branch> | mark | extract
 disable-model-invocation: true
 ---
 
@@ -13,8 +13,8 @@ Find out which branches in the stack can become `__` branches, the extract sourc
 
 | Invocation | Does |
 | --- | --- |
-| `/stack-extract <last-ready-branch>` | Steps 1 to 3 and the report. Changes nothing in the stack |
-| `/stack-extract no-checks <last-ready-branch>` | Steps 1 and 2 and the report, without step 3's build checks. Changes nothing in the stack |
+| `/stack-extract <last-ready-branch>` | Steps 1 and 2 and the report, without step 3's build checks. Changes nothing in the stack |
+| `/stack-extract checks <last-ready-branch>` | Steps 1 to 3 and the report. Changes nothing in the stack |
 | `/stack-extract mark`, or the user's word after the report | Step 4: renames the branches the report listed to their `__` names and exports the plan with them in place |
 | `/stack-extract extract` | Step 5: creates or moves forward the extracted copies |
 
@@ -24,7 +24,7 @@ Find out which branches in the stack can become `__` branches, the extract sourc
 
 ## What typing this command approves
 
-**The user typing `/stack-extract` approves what this skill's scripts and the mode's `stack-plan` command do, and nothing else**: adding, cleaning, moving and removing one scratch worktree, linking the main checkout's `node_modules` into it, running `dotnet restore --locked-mode` in it through `worktree.mts goto`, saving results under `.agent-context/.tmp/stack-extract-results/`, running the repository's own npm scripts inside that worktree, `stack-plan needs` as step 2 gives it, and, in the modes that name them, `stack-plan mark`, `stack-plan preview -n`, `stack-plan extract --apply`, and writing or deleting `stack-extract.md` notes as step 4 gives it. `generate-branchcommands.sh` is the user's to run, never yours. In `no-checks` mode, open no worktree and run no npm scripts. Run `stack-plan` as `node /home/torgst/scripts/stack-plan.mts <command>`. Never push, and never create a pull request.
+**The user typing `/stack-extract` approves what this skill's scripts and the mode's `stack-plan` command do, and nothing else**: adding, cleaning, moving and removing one scratch worktree, linking the main checkout's `node_modules` into it, running `dotnet restore --locked-mode` in it through `worktree.mts goto`, saving results under `.agent-context/.tmp/stack-extract-results/`, running the repository's own npm scripts inside that worktree, `stack-plan needs` as step 2 gives it, and, in the modes that name them, `stack-plan mark`, `stack-plan preview -n`, `stack-plan extract --apply`, and writing or deleting `stack-extract.md` notes as step 4 gives it. `generate-branchcommands.sh` is the user's to run, never yours. Without `checks`, open no worktree and run no npm scripts. Run `stack-plan` as `node /home/torgst/scripts/stack-plan.mts <command>`. Never push, and never create a pull request.
 
 - Run each script as `node <this skill's base directory>/scripts/<script> <arguments>`, with the absolute path printed when this skill loaded.
 - **Never install dependencies yourself.** The one exception is the locked .NET restore that `worktree.mts goto` runs, and you never run `dotnet restore` directly. Where a `node_modules` lockfile differs from the main checkout's, results for that package may not match the commit: say so in the report, and do not install.
@@ -63,7 +63,7 @@ For each one, check that it exists at the replay sha: `git cat-file -e <sha>:<pa
 - A **soft dependency** is one the candidate builds without: a relative link or the heading its anchor names, a log line, guard or command a document says exists, a config key, an environment variable, a script name or a CLI flag. **It never changes the stack.** Run no `stack-plan needs` for it, and never hold the candidate back for it. The candidate leaves as its own pull request on the base, and step 4 writes a merge-after note for its pull request body. The rows below for its own chain still apply to it, and so does the row for a branch above the cut, because that branch has no pull request to merge first.
 - A **build dependency** is everything else, such as an import, a function, a type, a component, a migration or a fixture. The table below sorts it.
 
-Step 3 corrects a wrong call. A candidate whose checks fail on something a soft dependency adds had a build dependency after all, and the table sorts it. In `no-checks` mode nothing corrects it, so a wrong call shows up as a CI failure on the extracted pull request.
+Step 3 corrects a wrong call. A candidate whose checks fail on something a soft dependency adds had a build dependency after all, and the table sorts it. Without `checks` nothing corrects it, so a wrong call shows up as a CI failure on the extracted pull request.
 
 Sort each build dependency by where it points, because that decides what the report does with it:
 
@@ -79,7 +79,7 @@ Sort each build dependency by where it points, because that decides what the rep
 
 ## 3. Check that each candidate builds
 
-**Skip this step in `no-checks` mode**, and go from step 2 straight to the report.
+**Run this step only in `checks` mode.** Otherwise go from step 2 straight to the report.
 
 1. Work out the checks from the repository's CI definitions and `package.json` scripts. Keep typecheck and lint. Leave tests out unless the user asked for them, and list them under "Not covered".
    - **Where a script only chains others with `&&`, name its parts instead.** The chain stops at its first failing step, so an error the base already has in that step hides every step after it. `checks.mts` warns about a chain it is given, and names the parts.
@@ -111,12 +111,14 @@ Sort each build dependency by where it points, because that decides what the rep
 The report answers three questions, in this order, in its header:
 
 1. **Which chains can be posted now**, each as its members in order. A stand-alone branch is a chain of one. A chain that opens with `__` branches is posted on the extracted copy of the last of them, so name that copy as its base. A chain whose build fails or that step 2 holds back is not among them. A candidate with soft dependencies only is a chain of its own, and the line also names the branches it must merge after.
-2. **Which candidates wait, and for what**: each one held back for depending on a chain above it, with the chain it waits for, and each red build with its first error line. In `no-checks` mode there are no builds to report.
+2. **Which candidates wait, and for what**: each one held back for depending on a chain above it, with the chain it waits for, and each red build with its first error line. Without `checks` there are no builds to report.
 3. **What happens next**: the `stack-plan mark` line below, and that the user's word or `/stack-extract mark` runs it.
+
+**Every command the user is to type goes in its own fenced code block**, never inline in a sentence, so the client shows a copy button. That covers `/stack-extract mark`, `/stack-extract extract`, the `stack-plan` lines of step 4 and the `generate-branchcommands.sh` line of step 5.
 
 - **Body:** one numbered item per chain, giving each step 2 finding with the branch it points at, its kind, and how the table above sorted it. Name each need `candidates.json` lists under `declared`, with what it rests on, because the text does not show it and the user did not watch it being declared. A declared need that rests only on soft dependencies stacks a branch that step 2 would leave on its own, so say so, and give the `stack-plan needs <candidate> --clear <needs to keep>` line that forgets it. A clean chain gets one line.
 - **The mark line:** `stack-plan mark` followed by every branch of the chains in answer 1, in stack order, leaving out the `__` branches. Step 4 runs exactly this line.
-- **Not covered:** in `no-checks` mode, first the line "Build checks not run (`no-checks`)". Then skipped checks, setup gaps, known worktree failures, lockfile warnings, and anything step 2 could not settle.
+- **Not covered:** without `checks`, first the line "Build checks not run (no `checks`)". Then skipped checks, setup gaps, known worktree failures, lockfile warnings, and anything step 2 could not settle.
 
 ## 4. Mark
 
@@ -134,5 +136,6 @@ Run only on `/stack-extract extract`, after the user has applied the plan.
 
 1. Run `stack-plan extract`. Where it reports a finding, stop and report it, with the line it printed. Never pass `-f`.
 2. Run `stack-plan extract --apply`.
-3. Reply with each extracted copy and its base, and ask the user to run `bash /home/torgst/scripts/generate-branchcommands.sh`. Its `## Extracted chains` section in `.agent-context/active-work-context/branchcommands.md` gives each extracted copy's push and `pr-create` command with the base the chain needs.
-4. Once the user says it has run, read that section and check each copy's base against the chains.
+3. Reply with each extracted copy and its base, and the fenced `bash /home/torgst/scripts/generate-branchcommands.sh` line for the user to run. Its `## Extracted chains` section in `.agent-context/active-work-context/branchcommands.md` gives each extracted copy's push and `pr-create` command with the base the chain needs.
+
+The skill is finished there. The user checks the bases themselves, so do not read `branchcommands.md` afterwards.
