@@ -16,7 +16,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "format:path": "prettier --write",
-    "test": "node --test \"scripts/*.test.mts\"",
+    "test": "node --test \"scripts/*.test.mts\" \"home/.claude/skills/*/scripts/*.test.mts\"",
     "test:hook-rules": "node --test \"home/.claude/hooks/rules/*.test.ts\"",
     "test:path": "node --test",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm run test"

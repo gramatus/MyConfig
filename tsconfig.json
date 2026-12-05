@@ -9,6 +9,7 @@
     "moduleResolution": "nodenext",
     "erasableSyntaxOnly": true,
     "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true,
     "strict": true,
     "types": ["node"]
   },

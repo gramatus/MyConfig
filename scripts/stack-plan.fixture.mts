@@ -34,6 +34,8 @@ export type Repo = {
   /** Commits `files` on HEAD and returns the new commit's SHA. */
   commit: (subject: string, files: Record<string, string>) => string;
   stackPlan: (...args: string[]) => Run;
+  /** Runs any Node script in this repository, sealed like stackPlan. */
+  runScript: (script: string, ...args: string[]) => Run;
   /** Adds a bare repository as origin, which makes stack-plan ask gh for PRs. */
   addOrigin: () => void;
   /** What the gh stub lists for `gh pr list --state <state>`; a state never set lists none. */
@@ -121,8 +123,8 @@ export const makeRepo = (t: TestContext): Repo => {
   const commit = commitIn(dir);
   git('init', '-q');
   writeFileSync(join(dir, '.git/info/exclude'), '.agent-context/\n');
-  const stackPlan = (...args: string[]) => {
-    const result = spawnSync(process.execPath, [SCRIPT, ...args], {
+  const runScript = (script: string, ...args: string[]) => {
+    const result = spawnSync(process.execPath, [script, ...args], {
       cwd: dir,
       env,
       encoding: 'utf8',
@@ -133,6 +135,7 @@ export const makeRepo = (t: TestContext): Repo => {
       stderr: result.stderr,
     };
   };
+  const stackPlan = (...args: string[]) => runScript(SCRIPT, ...args);
   const addOrigin = () => {
     const origin = join(root, 'origin.git');
     execFileSync('git', ['init', '-q', '--bare', origin], { env });
@@ -152,6 +155,7 @@ export const makeRepo = (t: TestContext): Repo => {
     git,
     commit,
     stackPlan,
+    runScript,
     addOrigin,
     setPullRequests,
     cloneOrigin,
