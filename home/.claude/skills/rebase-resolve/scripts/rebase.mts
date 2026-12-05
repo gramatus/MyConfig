@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Drives a stack-plan rebase for the rebase-resolve skill: one subcommand per step the agent may take.
-// Usage: rebase.mts preview|start|status|continue|abort|verify [args]; ../SKILL.md says when to run each.
+// Usage: rebase.mts preview|start|status|continue|abort|verify|git [args]; ../SKILL.md says when to run each.
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -15,6 +15,18 @@ const fail = (message: string): never => {
 
 const readGit = (...args: string[]) =>
   execFileSync('git', args, { encoding: 'utf8', maxBuffer: 1 << 28 });
+
+/** Like readGit, but empty where git fails, as `config --get` does for an unset key. */
+const readGitQuiet = (...args: string[]) => {
+  try {
+    return execFileSync('git', args, {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    return '';
+  }
+};
 
 /** Runs a program with its output on the terminal, echoing it first, and returns its exit status. */
 const run = (program: string, args: string[], env: NodeJS.ProcessEnv = {}) => {
@@ -142,6 +154,87 @@ const abort = () => {
   process.exit(run('git', ['rebase', '--abort']));
 };
 
+const SNAPSHOT_REFS = 'refs/stackplan-snapshot';
+
+const ALWAYS_REFUSED_VERBS = new Set(['push', 'pull', 'gc']);
+
+const readRefs = (prefix: string) =>
+  lines(readGit('for-each-ref', '--format=%(refname)', prefix));
+
+/** The newest snapshot's branches by name, read from its refs; empty where no snapshot exists. */
+const newestSnapshotBranches = () => {
+  const stamps = readRefs(SNAPSHOT_REFS)
+    .map((ref) => ref.slice(SNAPSHOT_REFS.length + 1).split('/')[0])
+    .sort();
+  const newest = stamps.at(-1);
+  if (!newest) return new Map<string, string>();
+  const heads = `${SNAPSHOT_REFS}/${newest}/heads/`;
+  return new Map(
+    readRefs(heads).map((ref) => [
+      ref.slice(heads.length),
+      readGit('rev-parse', ref).trim(),
+    ]),
+  );
+};
+
+/** Refuses unless a rebase is running and the newest snapshot holds the commit it started from. */
+const requireSnapshotOfRebase = () => {
+  const dir = requireRebase();
+  const branch = readIfPresent(join(dir, 'head-name'))
+    .trim()
+    .replace(/^refs\/heads\//, '');
+  const startedFrom = readIfPresent(join(dir, 'orig-head')).trim();
+  const snapshot = newestSnapshotBranches();
+  if (snapshot.get(branch) !== startedFrom)
+    fail(
+      `the newest snapshot does not hold ${branch} at ${startedFrom.slice(0, 10)}, where this rebase started, so stack-plan restore could not undo the command`,
+    );
+  return snapshot;
+};
+
+const isShortFlagWith = (letters: RegExp) => (arg: string) =>
+  /^-[^-]/.test(arg) && letters.test(arg.slice(1));
+
+/** Why the passthrough refuses `args`, or undefined where it runs them. */
+const refusal = (args: string[], recorded: Set<string>) => {
+  const [verb = '', ...rest] = args;
+  if (!verb) return 'name a git command';
+  if (verb.startsWith('-'))
+    return 'a global option before the command could rename it';
+  if (readGitQuiet('config', '--get', `alias.${verb}`))
+    return `${verb} is a git alias, which could stand for a refused command`;
+  if (ALWAYS_REFUSED_VERBS.has(verb)) return `git ${verb} is never run here`;
+  if (verb === 'reflog' && rest.includes('expire'))
+    return 'reflog expire drops the history restore falls back on';
+  if (verb === 'notes' && rest.includes('prune'))
+    return 'notes prune drops placements the snapshot may not hold';
+  if (verb === 'rebase' && rest.includes('--abort'))
+    return 'abort runs only when the user says so, through rebase.mts abort';
+  if (rest.some((arg) => arg.includes(SNAPSHOT_REFS)))
+    return 'the snapshot refs are what restore puts back';
+  const names = rest.filter((arg) => !arg.startsWith('-'));
+  const isRecorded = (name: string) =>
+    recorded.has(name.replace(/^refs\/heads\//, ''));
+  if (
+    verb === 'branch' &&
+    rest.some((arg) => arg === '--delete' || isShortFlagWith(/[dD]/)(arg)) &&
+    names.some(isRecorded)
+  )
+    return 'deleting a branch the snapshot recorded';
+  if (verb === 'update-ref' && rest.includes('--stdin'))
+    return 'update-ref --stdin could delete a recorded branch';
+  if (verb === 'update-ref' && rest.includes('-d') && names.some(isRecorded))
+    return 'deleting a branch the snapshot recorded';
+  return undefined;
+};
+
+const gitPassThrough = (args: string[]) => {
+  const snapshot = requireSnapshotOfRebase();
+  const reason = refusal(args, new Set(snapshot.keys()));
+  if (reason) fail(`refused: ${reason}`);
+  process.exit(run('git', args));
+};
+
 const COMMANDS: Record<string, (args: string[]) => void> = {
   preview: passThrough('preview'),
   start,
@@ -149,6 +242,7 @@ const COMMANDS: Record<string, (args: string[]) => void> = {
   continue: continueRebase,
   abort,
   verify: passThrough('verify'),
+  git: gitPassThrough,
 };
 
 const [command = '', ...args] = process.argv.slice(2);

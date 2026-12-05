@@ -37,6 +37,7 @@ Where no rebase is in progress, run the whole skill from "Before the rebase star
 | `continue [paths…] [--message-file <file>]` | Refuses while any marker remains or other unstaged changes exist. Stages the unmerged paths and the named ones, commits with the message file when given, continues, then shows the next stop or runs `stack-plan verify` |
 | `abort` | `git rebase --abort`. Only when the user says so |
 | `verify [flags]` | `stack-plan verify` |
+| `git <args…>` | Runs any git command, only during a rebase whose starting point the newest snapshot holds. Refuses `push`, `pull`, `gc`, `reflog expire`, `notes prune`, `rebase --abort`, deleting a branch the snapshot recorded, touching the snapshot refs, a global option before the command and a git alias |
 
 Paths are relative to the repository root.
 
