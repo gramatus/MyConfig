@@ -60,22 +60,23 @@ Paths are relative to the repository root.
 ## move: fix(hooks): quote the path in the guard
 
 - part: `.claude/hooks/src/guard.ts` {hunks="@@ -40,7 +40,7 @@"} — fix(hooks): quote the path in the guard
+- part: `.claude/hooks/src/guard.test.ts` — test(hooks): cover a path with spaces
 - to: feat/hooks-part1
 ```
 
 - **The heading names the commit by its current subject**, after `split:` or `move:`.
-- **Each `part:` line lists files, or hunks as `{hunks="…"}` copied from `git show`, then its commit message after the dash.** A split lists every part, and the parts together hold the whole commit. A move whose part is the whole commit needs no split.
-- **`to:` names the branch a move goes to.**
+- **Each `part:` line lists files, or hunks as `{hunks="…"}` copied from `git show`, then its commit message after the dash.** A split lists every part, and the parts together hold the whole commit. A move whose part is the whole commit needs no split. A move of part of a commit lists every part too: its first part moves, and the rest stay where the commit is.
+- **`to:` names the branch a move goes to.** A branch not yet in the stack is new: it is added directly above the PR branches and the `__` block, where it moves no branch under review.
 
 When the run is over, append `Done: <date>, <the header line of your report>` as the brief's last line. Do not delete the file: the next brief overwrites it.
 
 ## Carrying out a brief
 
 1. **Check each entry against the stack** before touching anything: the commit exists under that subject, and the parts cover it with no hunk left over or listed twice. Where an entry does not fit, stop and report it.
-2. **A move of a whole commit is a placement**: move its `pick` line under the `to:` branch, as the guide's step 2 describes.
+2. **A move of a whole commit is a placement**: move its `pick` line under the `to:` branch, as the guide's step 2 describes. Where the `to:` branch is new, add its `update-ref refs/heads/<name>` line where the format above places it, with the pick above it.
 3. **For each split, and each move of part of a commit, add a stop line right below the commit's pick**, with a message that starts `restack:` and names the entry: `stop restack: split feat(vending): add the vending-react plugin`.
 4. Run "Before the rebase starts", then `start`. At each `restack:` stop, follow "At a restack stop".
-5. **A move of part of a commit takes a second rebase**, because the part does not exist as a commit until the first rebase has split it out. Once the first rebase verifies, export, move the part's `pick` line under the `to:` branch, and run `preview` and `start` again.
+5. **A move of part of a commit takes a second rebase**, because the part does not exist as a commit until the first rebase has split it out. Once the first rebase verifies, export, move the part's `pick` line under the `to:` branch, adding that branch's `update-ref` line where it is new, and run `preview` and `start` again.
 6. Run "After the rebase" once the last rebase has verified.
 
 ## Before the rebase starts
