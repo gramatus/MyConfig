@@ -1,7 +1,7 @@
 ---
 name: stack-extract
 description: Find the ready stack branches that could leave the stack as pull requests of their own, check that each still builds without the branches below it, then mark them as __ branches and extract them on the user's word. Typed only, because typing it approves the worktree operations, checks, renames and extract its scripts perform.
-argument-hint: <last-ready-branch> | checks <last-ready-branch> | mark | extract
+argument-hint: <last-ready-branch> | checks <last-ready-branch> | brief | mark | extract
 disable-model-invocation: true
 ---
 
@@ -9,22 +9,23 @@ disable-model-invocation: true
 
 Find out which branches in the stack can become `__` branches, the extract sources that `stack-plan extract` copies onto the base as pull requests of their own. `stack-plan extractable` answers that for the text: whether each branch's commits apply without the branches below it. This skill adds what the text cannot show: whether the code still builds there, and what the change uses from other branches. `/repos/MyConfig/docs/stack-plan.md` → "8. Extract branches that need not be stacked" describes the commands.
 
-## The four modes
+## The modes
 
 | Invocation | Does |
 | --- | --- |
 | `/stack-extract <last-ready-branch>` | Steps 1 and 2 and the report, without step 3's build checks. Changes nothing in the stack |
 | `/stack-extract checks <last-ready-branch>` | Steps 1 to 3 and the report. Changes nothing in the stack |
-| `/stack-extract mark`, or the user's word after the report | Step 4: renames the branches the report listed to their `__` names and exports the plan with them in place |
+| `/stack-extract brief`, or the user's word after a report that proposes chain breaks | "Write the brief": writes the report's chain breaks into the restack brief for `/rebase-resolve` |
+| `/stack-extract mark`, or the user's word after a report that proposes none | Step 4: renames the branches the report listed to their `__` names and exports the plan with them in place |
 | `/stack-extract extract` | Step 5: creates or moves forward the extracted copies |
 
 **Every branch up to and including `<last-ready-branch>` is ready for extraction, and nothing above it is.** The user runs this command only when that holds, so never ask about a single branch's readiness, and never offer a branch above the cut. Where the argument is missing, ask for it.
 
-**Never mark in the report's own turn.** The user reads the report first and decides. Between step 4 and step 5 the user runs `stack-plan preview`, `apply` and `verify` themselves where the `__` block has to move, and they create the pull requests themselves from `branchcommands.md`.
+**Never mark or write the brief in the report's own turn.** The user reads the report first and decides. A report that proposes chain breaks leads to the brief, never to mark, because the moves change what each candidate holds: the user runs `/rebase-resolve`, then this command again. Between step 4 and step 5 the user runs `stack-plan preview`, `apply` and `verify` themselves where the `__` block has to move, and they create the pull requests themselves from `branchcommands.md`.
 
 ## What typing this command approves
 
-**The user typing `/stack-extract` approves what this skill's scripts and the mode's `stack-plan` command do, and nothing else**: adding, cleaning, moving and removing one scratch worktree, linking the main checkout's `node_modules` into it, running `dotnet restore --locked-mode` in it through `worktree.mts goto`, saving results under `.agent-context/.tmp/stack-extract-results/`, running the repository's own npm scripts inside that worktree, `stack-plan needs` as step 2 gives it, and, in the modes that name them, `stack-plan mark`, `stack-plan preview -n`, `stack-plan extract --apply`, and writing or deleting `stack-extract.md` notes as step 4 gives it. `generate-branchcommands.sh` is the user's to run, never yours. Without `checks`, open no worktree and run no npm scripts. Run `stack-plan` as `node /home/torgst/scripts/stack-plan.mts <command>`. Never push, and never create a pull request.
+**The user typing `/stack-extract` approves what this skill's scripts and the mode's `stack-plan` command do, and nothing else**: adding, cleaning, moving and removing one scratch worktree, linking the main checkout's `node_modules` into it, running `dotnet restore --locked-mode` in it through `worktree.mts goto`, saving results under `.agent-context/.tmp/stack-extract-results/`, running the repository's own npm scripts inside that worktree, `stack-plan needs` as step 2 gives it, writing the restack brief in the brief mode, and, in the modes that name them, `stack-plan mark`, `stack-plan preview -n`, `stack-plan extract --apply`, and writing or deleting `stack-extract.md` notes as step 4 gives it. `generate-branchcommands.sh` is the user's to run, never yours. Without `checks`, open no worktree and run no npm scripts. Run `stack-plan` as `node /home/torgst/scripts/stack-plan.mts <command>`. Never push, and never create a pull request.
 
 - Run each script as `node <this skill's base directory>/scripts/<script> <arguments>`, with the absolute path printed when this skill loaded.
 - **Never install dependencies yourself.** The one exception is the locked .NET restore that `worktree.mts goto` runs, and you never run `dotnet restore` directly. Where a `node_modules` lockfile differs from the main checkout's, results for that package may not match the commit: say so in the report, and do not install.
@@ -77,6 +78,13 @@ Sort each build dependency by where it points, because that decides what the rep
 | A branch with a PR | **The candidate can stack on it once it is marked.** Give `stack-plan mark` with that branch and every PR branch below it under answer 2, as what the candidate waits for. Once the user has run it, step 1 again finds the candidate on the `__` branch. A `✗` line whose reason ends in such a `mark` line is the same case, found by the text |
 | A member of another chain, above it in the stack | **Hold the candidate back**, with every member above it in its chain. A pull request has one base, and the needed branch would have to sit below it. It can leave once the other chain has merged |
 
+**Then look for a chain break on each dependency of the last and the fourth rows**: one that holds a candidate back, or that makes it join another chain. A break names the smallest piece of code that could move so the dependency disappears, such as a helper, a type, a constant or a config key, and the hunks that hold it, from `git show`. It moves to one of two places:
+
+- **Into the candidate**, where the piece's current branch sits above the candidate. That branch then uses the piece from below, so the candidate stops waiting for it.
+- **Into a new branch at the bottom**, where the branch holding the piece sits below the candidate and uses the piece itself. Both then stack on a branch that holds only the piece, which can leave first as a small pull request. Name the branch the way the stack names its branches.
+
+**A piece qualifies only where it stands alone at its new place.** Check what it uses as for any candidate, at the commit below where it would land. **Never take a piece out of a PR branch**, an `__` branch whose extracted copy has an open pull request included, because its reviewer would review the branch again. Where a break takes a declared need with it, the break gives the `stack-plan needs <candidate> --clear <needs to keep>` line that forgets the need once the move has run. A dependency with no qualifying piece stays as the table sorts it.
+
 ## 3. Check that each candidate builds
 
 **Run this step only in `checks` mode.** Otherwise go from step 2 straight to the report.
@@ -112,17 +120,26 @@ The report answers three questions, in this order, in its header:
 
 1. **Which chains can be posted now**, each as its members in order. A stand-alone branch is a chain of one. A chain that opens with `__` branches is posted on the extracted copy of the last of them, so name that copy as its base. A chain whose build fails or that step 2 holds back is not among them. A candidate with soft dependencies only is a chain of its own, and the line also names the branches it must merge after.
 2. **Which candidates wait, and for what**: each one held back for depending on a chain above it, with the chain it waits for, and each red build with its first error line. Without `checks` there are no builds to report.
-3. **What happens next**: the `stack-plan mark` line below, and that the user's word or `/stack-extract mark` runs it.
+3. **What happens next**: where the report proposes chain breaks, that the user's word or `/stack-extract brief` writes them into the restack brief, then `/rebase-resolve` carries them out and this command runs again. Otherwise the `stack-plan mark` line below, and that the user's word or `/stack-extract mark` runs it.
 
 **Every command the user is to type goes in its own fenced code block**, never inline in a sentence, so the client shows a copy button. That covers `/stack-extract mark`, `/stack-extract extract`, the `stack-plan` lines of step 4 and the `generate-branchcommands.sh` line of step 5.
 
 - **Body:** one numbered item per chain, giving each step 2 finding with the branch it points at, its kind, and how the table above sorted it. Name each need `candidates.json` lists under `declared`, with what it rests on, because the text does not show it and the user did not watch it being declared. A declared need that rests only on soft dependencies stacks a branch that step 2 would leave on its own, so say so, and give the `stack-plan needs <candidate> --clear <needs to keep>` line that forgets it. A clean chain gets one line.
+- **Chain breaks:** one item per break, numbered `B1`, `B2` and so on, naming the piece, the commit and branch it sits in now, where it moves, and which candidate it frees from waiting or from joining.
 - **The mark line:** `stack-plan mark` followed by every branch of the chains in answer 1, in stack order, leaving out the `__` branches. Step 4 runs exactly this line.
 - **Not covered:** without `checks`, first the line "Build checks not run (no `checks`)". Then skipped checks, setup gaps, known worktree failures, lockfile warnings, and anything step 2 could not settle.
 
+## Write the brief
+
+Run only on the user's word after a report that proposes chain breaks, or on `/stack-extract brief`. Take the breaks from the latest report in this conversation. Where there is none, say so and ask for `/stack-extract <last-ready-branch>` first.
+
+1. **Look for a live brief** at `.agent-context/active-work-context/restack-brief.md`. A brief whose last line does not start `Done:` belongs to an unfinished `/rebase-resolve` run, so stop and ask the user before going on.
+2. Write one `move:` entry per commit a break takes a piece from, in the format [rebase-resolve](../rebase-resolve/SKILL.md) → "The restack brief" defines, overwriting a finished brief. Where the piece is part of its commit, the piece is the first part, with its own message, and the rest of the commit follows as a second part under the commit's message. The `to:` line names the candidate or the new branch.
+3. Reply with the entries in a line each, and the user's next step: `/rebase-resolve`, then `/stack-extract <last-ready-branch>` again, because the moves change every candidate's own change.
+
 ## 4. Mark
 
-Run only on the user's word after the report, or on `/stack-extract mark`. Take the mark line from the latest report in this conversation. Where there is none, say so and ask for `/stack-extract <last-ready-branch>` first.
+Run only on the user's word after a report that proposes no chain breaks, or on `/stack-extract mark`. Take the mark line from the latest report in this conversation. Where there is none, say so and ask for `/stack-extract <last-ready-branch>` first.
 
 1. Run `stack-plan mark <branches> -n` and compare its renames with the mark line. Stop where they differ.
 2. Run `stack-plan mark <branches>`. It renames each branch to `__<name>`, moves the notes of waiting commits placed in it, rewrites the saved order with the `__` block directly above the PR branches, and exports the plan. The plan the user had is in `stackplan.txt.bak`.
