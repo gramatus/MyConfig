@@ -23,7 +23,7 @@ Organize places the commits waiting untagged on wip into the stack's plan. Revie
 
 ## What typing this command approves
 
-**The user typing `/stack-review` approves `stack-plan export`, `stack-plan save -n`, organize's edit of `stackplan.txt` and writing the restack brief, and nothing else.** Run `stack-plan` as `node /home/torgst/scripts/stack-plan.mts <command>`. Run no mutating git verb and no other `stack-plan` command, and write no notes. Saving, previewing and applying the plan stay the user's, and the brief is carried out by `/rebase-resolve`, which only the user can type.
+**The user typing `/stack-review` approves `stack-plan export`, `stack-plan save -n`, `stack-plan preview -n`, `stack-plan needs <branch> <needed>...` for a need the review finds, organize's edit of `stackplan.txt` and writing the restack brief, and nothing else.** Run `stack-plan` as `node /home/torgst/scripts/stack-plan.mts <command>`. Run no mutating git verb and no other `stack-plan` command, and write no notes. Saving, a `preview` without `-n` and applying the plan stay the user's, and the brief is carried out by `/rebase-resolve`, which only the user can type.
 
 ## PR branches and TMP commits
 
@@ -52,6 +52,7 @@ Organize places the commits waiting untagged on wip into the stack's plan. Revie
 6. **A commit whose hunks serve two topics stays a single pick at the branch of its larger part.** Review's two-topics check writes the split.
 7. **Leave a commit untagged where its topic stays unclear** after reading its diff, and list it in the report.
 8. Run `stack-plan save -n`. Where it refuses the file, fix the line it names and run it again.
+9. **Run `stack-plan preview -n`**, which replays the file's placements in memory and writes nothing. Where it predicts a conflict at a placement organize made, try another branch that fits the commit's topic before reporting the conflict.
 
 ## Review
 
@@ -70,13 +71,15 @@ In the default run, review the stack as the organized plan will build it: each b
 
 **Write each split and each commit move into the brief**, in the format [rebase-resolve](../rebase-resolve/SKILL.md) → "The restack brief" defines, overwriting a finished one. A move of a whole commit takes a `move:` entry whose one part is the commit. A move of a TMP commit off a stack branch names wip in its `to:` line. No entry touches a PR branch.
 
+**Record a need the standing-alone check finds** with `stack-plan needs <branch> <needed>...` where the stack order already covers it, so a later `extract` keeps the two together. `needs` refuses a branch that exists only in the plan, so for one of those, report the command to run after the rebase.
+
 **Branch-level findings stay in the report**: a reorder, a branch merged or split, and a need to drop with `stack-plan needs <branch> --clear <needs to keep>`. Give each as the plan-file line to move or the command to run, per the guide's step 2.
 
 Where there are no entries, write no brief.
 
 ## The report
 
-- **Header:** whether the stack holds together, which branches have findings, and what the user does next. After organize, that is `sp preview` to look at the plan. With a brief, it is `/rebase-resolve`, which applies the saved plan and carries out the brief in one run.
+- **Header:** whether the stack holds together, which branches have findings, what `preview -n` predicted, and what the user does next. After organize, that is `sp preview` to look at the plan. With a brief, it is `/rebase-resolve`, which applies the saved plan and carries out the brief in one run.
 - **Organize:** where organize ran, one line per branch that got commits, naming them by subject, then each new branch with its summary and commits, then the commits left untagged and why.
 - **Body:** one numbered item per branch in the range, bottom first, opening with its summary and any pull request number. A branch without findings gets that line only. A PR branch's item ends with the small commits suggested for it, each with the plan line that would move it there. Each finding under it takes `F1`, `F2` and so on across the whole report. It names the check, the commits by subject and the move: a brief entry, or for a branch-level finding the plan line or command. Where a suggested move has a cost, such as a conflict it would likely bring, say so.
 - **Unclear:** what the review could not decide, such as a commit whose topic its subject and diff leave open. Leave this section out when it is empty.
