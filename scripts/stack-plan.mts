@@ -86,8 +86,37 @@ const traceGit = (args: string[]) => {
   if (verbose) console.error(dimErr(`$ git ${args.map(shellQuote).join(' ')}`));
 };
 
+const REF_SAFE_GIT_COMMANDS = new Set([
+  'cat-file',
+  'check-ref-format',
+  'commit-tree',
+  'diff',
+  'diff-tree',
+  'for-each-ref',
+  'log',
+  'ls-tree',
+  'merge-base',
+  'merge-tree',
+  'range-diff',
+  'remote',
+  'rev-list',
+  'rev-parse',
+  'show',
+  'show-ref',
+  'var',
+]);
+const leavesRefsAlone = ([command, ...rest]: string[]) =>
+  REF_SAFE_GIT_COMMANDS.has(command) ||
+  (command === 'config' &&
+    rest.some((arg) => arg.startsWith('--get') || arg === '--list'));
+
+// Ref-derived results by argument list, valid only until something moves a ref.
+const refReadCache = new Map<string, string | Error>();
+const forgetRefReads = () => refReadCache.clear();
+
 const git = (...args: string[]) => {
   traceGit(args);
+  if (!leavesRefsAlone(args)) forgetRefReads();
   try {
     return execFileSync('git', args, {
       encoding: 'utf8',
@@ -388,14 +417,40 @@ const gitSucceeds = (...args: string[]) => {
     return false;
   }
 };
+/** Runs a ref-reading git command once per argument list, replaying its output or its failure until a ref moves. */
+const gitCached = (...args: string[]) => {
+  const key = args.join('\0');
+  let result = refReadCache.get(key);
+  if (result === undefined) {
+    try {
+      result = git(...args);
+    } catch (error) {
+      result = error as Error;
+    }
+    refReadCache.set(key, result);
+  }
+  if (result instanceof Error) throw result;
+  return result;
+};
+const gitCachedSucceeds = (...args: string[]) => {
+  try {
+    gitCached(...args);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 const isAncestor = (ancestor: string, descendant: string) =>
-  gitSucceeds('merge-base', '--is-ancestor', ancestor, descendant);
+  gitCachedSucceeds('merge-base', '--is-ancestor', ancestor, descendant);
+const mergeBaseOf = (one: string, other: string) =>
+  gitCached('merge-base', one, other).trim();
 // Where the stack leaves the base, so a rebase of the bottom branch keeps the stack off newer base commits.
-const forkOf = (wip: string) => git('merge-base', base, wip).trim();
+const forkOf = (wip: string) => mergeBaseOf(base, wip);
 const forkLabel = (fork: string) =>
   `${cyan(base)} at ${yellow(fork.slice(0, 10))}, where the stack leaves it`;
 const branchExists = (branch: string) =>
-  gitSucceeds('show-ref', '--verify', '--quiet', `refs/heads/${branch}`);
+  gitCachedSucceeds('show-ref', '--verify', '--quiet', `refs/heads/${branch}`);
 const isExtractSource = (branch: string) =>
   branch.startsWith(EXTRACT_SOURCE_PREFIX);
 const extractedNameOf = (source: string) =>
@@ -780,12 +835,14 @@ const printOrderChanges = (current: string[], order: string[]) => {
 };
 
 // For loops of hundreds of calls, where echoing each one would bury the output.
-const gitQuiet = (...args: string[]) =>
-  execFileSync('git', args, {
+const gitQuiet = (...args: string[]) => {
+  if (!leavesRefsAlone(args)) forgetRefReads();
+  return execFileSync('git', args, {
     encoding: 'utf8',
     maxBuffer: 1 << 28,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+};
 
 const treeOf = (ref: string) => gitQuiet('rev-parse', `${ref}^{tree}`).trim();
 
@@ -1310,6 +1367,7 @@ const continueRebase = () => {
     stdio: 'inherit',
     env: { ...process.env, ...(noEdit ? NO_EDIT_ENV : {}) },
   });
+  forgetRefReads();
   exitUnlessRebaseFinished(result.status, 'git rebase --continue failed');
   verifyRebase();
 };
@@ -1476,9 +1534,9 @@ const cutStack = (at: string, apply: boolean) => {
   const env = noEdit
     ? { ...process.env, ...NO_EDIT_ENV, GIT_SEQUENCE_EDITOR: breakFirst }
     : process.env;
-  exitUnlessRebaseFinished(
-    spawnSync('git', args, { stdio: 'inherit', env }).status,
-  );
+  const { status } = spawnSync('git', args, { stdio: 'inherit', env });
+  forgetRefReads();
+  exitUnlessRebaseFinished(status);
   verifyRebase();
 };
 
@@ -1775,27 +1833,47 @@ const commitsIn = (range: string): Commit[] =>
 const messageAndAuthorOf = (sha: string) =>
   gitQuiet('show', '-s', '--format=%an%x00%ae%x00%B', sha);
 
-// Merges and empty commits get no patch-id.
+// Never cleared, since a commit's patch-id cannot change; '' marks an empty commit.
+const patchIdByDiffOptionsAndSha = new Map<string, string>();
+const patchIdKey = (diffOptions: string[], sha: string) =>
+  `${diffOptions.join(' ')}\0${sha}`;
+
+/** Returns the patch-id of each non-merge commit in the range, in `git log` order; empty commits get none. */
 const patchIdsIn = (range: string, diffOptions: string[] = []) => {
-  const log = gitQuiet(
-    'log',
-    '-p',
-    ...diffOptions,
-    '--no-merges',
-    '--no-color',
-    '--no-ext-diff',
-    '--format=commit %H',
-    range,
+  const keyOf = (sha: string) => patchIdKey(diffOptions, sha);
+  const shas = fileList(gitQuiet('rev-list', '--no-merges', range));
+  const uncached = shas.filter(
+    (sha) => !patchIdByDiffOptionsAndSha.has(keyOf(sha)),
   );
+  if (uncached.length) {
+    const log = execFileSync(
+      'git',
+      [
+        'log',
+        '-p',
+        ...diffOptions,
+        '--no-walk=unsorted',
+        '--stdin',
+        '--no-color',
+        '--no-ext-diff',
+        '--format=commit %H',
+      ],
+      { input: uncached.join('\n'), encoding: 'utf8', maxBuffer: 1 << 28 },
+    );
+    const output = execFileSync('git', ['patch-id', '--stable'], {
+      input: log,
+      encoding: 'utf8',
+      maxBuffer: 1 << 28,
+    });
+    for (const sha of uncached) patchIdByDiffOptionsAndSha.set(keyOf(sha), '');
+    for (const [id, sha] of fileList(output).map((entry) => entry.split(' ')))
+      patchIdByDiffOptionsAndSha.set(keyOf(sha), id);
+  }
   const idOfSha = new Map<string, string>();
-  if (!log.trim()) return idOfSha;
-  const output = execFileSync('git', ['patch-id', '--stable'], {
-    input: log,
-    encoding: 'utf8',
-    maxBuffer: 1 << 28,
-  });
-  for (const [id, sha] of fileList(output).map((entry) => entry.split(' ')))
-    idOfSha.set(sha, id);
+  for (const sha of shas) {
+    const id = patchIdByDiffOptionsAndSha.get(keyOf(sha));
+    if (id) idOfSha.set(sha, id);
+  }
   return idOfSha;
 };
 
@@ -1854,7 +1932,9 @@ const syncStack = (apply: boolean) => {
   if (!rest.includes('--no-fetch')) {
     const fetchArgs = ['fetch', '--prune', 'origin'];
     traceGit(fetchArgs);
-    if (spawnSync('git', fetchArgs, { stdio: 'inherit' }).status !== 0)
+    const { status } = spawnSync('git', fetchArgs, { stdio: 'inherit' });
+    forgetRefReads();
+    if (status !== 0)
       throw new Error(
         'git fetch failed; run again with --no-fetch to use the refs as they are',
       );
@@ -2440,9 +2520,9 @@ const originState = (
 
 // The reflog finds where a lower copy stood before an amend or rebase rewrote it; the merge-base then falls one rewrite short.
 const forkPointOf = (below: string, extracted: string) => {
-  const mergeBase = git('merge-base', below, extracted).trim();
+  const mergeBase = mergeBaseOf(below, extracted);
   try {
-    const forkPoint = git(
+    const forkPoint = gitCached(
       'merge-base',
       '--fork-point',
       below,
@@ -2458,7 +2538,7 @@ const forkPointOf = (below: string, extracted: string) => {
 
 // Where an extracted branch's own commits start: the latest point it shares with the base or a lower extracted copy.
 const extractedForkOf = (extracted: string, extractedBelow: string[]) => {
-  let fork = git('merge-base', base, extracted).trim();
+  let fork = mergeBaseOf(base, extracted);
   let on: string | undefined;
   for (const below of extractedBelow.filter(branchExists)) {
     const forkOnBelow = forkPointOf(below, extracted);
@@ -5966,6 +6046,7 @@ const runRebase = (todo: string[], args: string[], outside: string[] = []) => {
       ...(noEdit ? NO_EDIT_ENV : {}),
     },
   });
+  forgetRefReads();
   exitUnlessRebaseFinished(result.status);
   verifyRebase();
 };
