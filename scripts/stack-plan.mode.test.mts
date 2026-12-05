@@ -95,6 +95,38 @@ test("apply in full mode follows the file's order of picks within a branch", (t)
   assert.equal(subjects(repo, 'main..p1'), 'add one\nadd uno');
 });
 
+test('a commit split at a stop below its pick in full mode passes verify, with the original and its parts counted as made at stops and nothing dropped (as rebase-resolve splits)', (t) => {
+  const repo = makeRepo(t);
+  repo.commit('initial', { 'README.md': 'readme\n' });
+  repo.git('checkout', '-q', '-b', 'wip');
+  const both = repo.commit('add one and uno', {
+    'one.txt': 'one\n',
+    'uno.txt': 'uno\n',
+  });
+  const after = repo.commit('add dos', { 'dos.txt': 'dos\n' });
+  repo.git('branch', 'p1');
+  repo.commit('wip notes', { 'notes.txt': 'notes\n' });
+  mode(repo, 'full');
+  editPlan(repo, (lines) =>
+    placeAbove(lines, 'stop restack: split add one and uno', isPickOf(after)),
+  );
+  const paused = repo.stackPlan('apply', '-b', 'main');
+  assert.equal(paused.status, 0, output(paused));
+  assert.equal(repo.git('rev-parse', 'HEAD').trim(), both);
+
+  repo.git('reset', '-q', 'HEAD^');
+  repo.git('add', 'one.txt');
+  repo.git('commit', '-q', '-m', 'add one');
+  repo.git('add', 'uno.txt');
+  repo.git('commit', '-q', '-m', 'add uno');
+  const resumed = repo.stackPlan('continue', '-b', 'main');
+
+  assert.equal(resumed.status, 0, output(resumed));
+  assert.equal(subjects(repo, 'main..p1'), 'add dos\nadd uno\nadd one');
+  assert.match(output(resumed), / 0 dropped · 0 added · 3 made at stops/);
+  assert.match(output(resumed), /tree matches the pre-rebase tip \S+\n/);
+});
+
 test('apply in full mode folds a commit listed as fixup into the pick above it', (t) => {
   const { repo, second } = twoInP1(t);
   mode(repo, 'full');
