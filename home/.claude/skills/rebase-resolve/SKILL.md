@@ -38,7 +38,7 @@ Take a stack-plan reorder from preview to a verified result without handing git 
 | `mode [full\|short]` | `stack-plan mode`: shows the plan's mode, or switches it |
 | `preview [flags]` | `stack-plan preview`, passing the flags through |
 | `start [flags]` | `stack-plan apply -f`, accepting the todo without an editor, then `status` at the first stop. It prints the snapshot's stamp first |
-| `status` | The pre-rebase tip, the commit being picked, the next command, and each unmerged path |
+| `status` | The pre-rebase tip, the commit being picked, whose stop a plan stop is, the next command, and each unmerged path |
 | `continue [paths…] [--message-file <file>]` | Refuses while any marker remains or other unstaged changes exist. Stages the unmerged paths and the named ones, commits with the message file when given, continues, then shows the next stop or runs `stack-plan verify` |
 | `abort` | `git rebase --abort`. Only when the user says so |
 | `verify [flags]` | `stack-plan verify` |
@@ -95,7 +95,11 @@ Where the plan changes, usually by the user's own edit of stackplan.txt, run `pr
 
 ## At each stop
 
-**Where `status` shows a `user stop:` line, read its message.** One starting `restack:` is yours: follow "At a restack stop". Any other stops the run for the user, not for a conflict. Report the message `stack-plan` printed above the status, with the stop's place, and never run `continue` past it. The user does the work it names, then runs `stack-plan continue` themselves.
+**A stop from the plan shows in `status` as one of three lines, sorted by how its message starts.**
+
+- **`restack stop:`**, a message starting `restack:`, is yours: follow "At a restack stop".
+- **`agent stop:`**, a message starting `agent:`, is yours: follow "At an agent stop".
+- **`user stop:`**, any other message, stops the run for the user, not for a conflict. Report the message with the stop's place, and never run `continue` past it. The user does the work it names, then runs `stack-plan continue` themselves.
 
 1. Read `status`. The commit being picked decides what the resolution must hold.
 2. **Resolve so the file holds that commit's change applied to the code at this position.** At a lower position, keep the older shapes the commit was written against, such as a function's earlier signature. The later commits bring their own parts back when they replay. Where a later commit's replay conflicts with lines you added, keep both changes.
@@ -121,17 +125,27 @@ HEAD is the commit the brief entry names. Split it into the entry's parts, in th
 3. Check that `git status --short` shows nothing left over. A leftover change means the entry's parts did not cover the commit: stop and report.
 4. Run `continue`.
 
+## At an agent stop
+
+**The message names a change and the commit that holds it.** Whoever planned the stop, the user or an agent writing the plan, marked it `agent:` because the change needs no judgement the message does not already give.
+
+1. Make the change in the working tree. Where the message names text to replace, check it is there first. Where it is not, stop and report, because the plan was written against another tree.
+2. Stage it with `rebase.mts git add -- <paths>`, and commit with `rebase.mts git commit -F <file>`, the message written to a scratch file in the words the stop gives.
+3. Run `continue`.
+
+A later commit that conflicts with the change is a conflict like any other: resolve it per "At each stop", keeping the change, as the stop's message may already say.
+
 ## After the rebase
 
 `stack-plan verify` runs when the rebase finishes: `start` runs it on a rebase with no stops, and `continue` after the last stop. Read its conclusion:
 
 - **The tree must match the pre-rebase tip.** Where it does not, report the files it lists and stop, per "When something goes wrong".
-- **The "changed" entries must be exactly the commits you resolved at a stop, and "made at stops" must be exactly the brief's split commits and their parts.** `verify` lists a split commit's old version there, beside the parts that replace it. Any other changed, dropped or added entry is a finding.
+- **The "changed" entries must be exactly the commits you resolved at a stop, and "made at stops" must be exactly the brief's split commits and their parts, plus the commits made at `agent:` stops.** `verify` lists a split commit's old version there, beside the parts that replace it. Any other changed, dropped or added entry is a finding.
 
 **Then run `compare <stamp>` with the stamp you noted.** `verify` lets the tree differ in any file changed at a stop, so a split that dropped a line passes it. The stat `compare` prints must be empty: wip holds the same code as when the run began. There are two exceptions:
 
 - **A rebase onto a moved main** cannot keep the tree, and `verify` checks it in place of `compare`.
-- **A change to the code the user asked for**, where the report accounts for every file the stat lists and why it differs.
+- **A change to the code the user asked for**, which includes the plan's `agent:` and user stops, where the report accounts for every file the stat lists and why it differs.
 
 Any other line in the stat goes to "When something goes wrong".
 

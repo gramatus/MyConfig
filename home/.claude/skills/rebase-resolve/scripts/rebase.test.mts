@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url';
 
 import {
   buildStack,
+  editPlan,
   makeRepo,
+  placeAbove,
   type Repo,
   type Run,
 } from '../../../../../scripts/stack-plan.fixture.mts';
@@ -55,6 +57,58 @@ const stoppedAfterSnapshot = (t: TestContext) => {
   startRebaseOntoMain(repo);
   return repo;
 };
+
+/** Applies a plan with one stop at the end of p1, carrying `message`, and returns rebase.mts status at that stop. */
+const statusAtStop = (t: TestContext, message: string) => {
+  const repo = makeRepo(t);
+  buildStack(repo, [
+    { branch: 'p1', subject: 'add one', files: { 'one.txt': 'one\n' } },
+    { branch: 'p2', subject: 'add two', files: { 'two.txt': 'two\n' } },
+  ]);
+  editPlan(repo, (lines) =>
+    placeAbove(
+      lines,
+      `stop ${message}`,
+      (line) => line === 'update-ref refs/heads/p1',
+    ),
+  );
+  const paused = repo.stackPlan('apply', '-b', 'main');
+  assert.equal(paused.status, 0, output(paused));
+  assert.ok(rebaseInProgress(repo));
+  return repo.runScript(REBASE_SCRIPT, 'status');
+};
+
+describe('rebase.mts status - at a plan stop - says whose stop it is from its message', () => {
+  test("a stop starting agent: is the agent's, to make the change and continue", (t) => {
+    const run = statusAtStop(t, 'agent: unlink the threat model');
+
+    assert.equal(run.status, 0, output(run));
+    assert.match(
+      run.stdout,
+      /^agent stop: +b:p1: agent: unlink the threat model; yours, make the change it names, commit it, then continue$/m,
+    );
+    assert.doesNotMatch(run.stdout, /user stop:/);
+  });
+
+  test("a stop starting restack: is the agent's, to split HEAD", (t) => {
+    const run = statusAtStop(t, 'restack: split add one');
+
+    assert.match(
+      run.stdout,
+      /^restack stop: +b:p1: restack: split add one; yours/m,
+    );
+    assert.doesNotMatch(run.stdout, /user stop:/);
+  });
+
+  test("any other stop is the user's, and status carries its message", (t) => {
+    const run = statusAtStop(t, 'run yarn install');
+
+    assert.match(
+      run.stdout,
+      /^user stop: +b:p1: run yarn install; planned for the user, hand over with its message, never continue past it$/m,
+    );
+  });
+});
 
 describe('rebase.mts git - takes a git command - runs it at a rebase stop, or refuses it', () => {
   describe('the snapshot gate', () => {

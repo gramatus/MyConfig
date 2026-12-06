@@ -78,6 +78,25 @@ const unmergedNote = (path: string) => {
   return '  (no markers: read git diff before continue, rerere may have replayed it)';
 };
 
+/** A plan stop's message, stored where stack-plan's save put it: branch config for `b:`, a note for `c:`. */
+const stopMessage = (key: string) =>
+  key.startsWith('b:')
+    ? readGitQuiet('config', '--get', `branch.${key.slice(2)}.stackStop`)
+    : readGitQuiet(
+        'notes',
+        '--ref=refs/notes/stackplan-stop',
+        'show',
+        key.slice(2),
+      );
+
+const stopLine = (key: string, message: string) => {
+  if (message.startsWith('restack:'))
+    return `restack stop:   ${key}: ${message}; yours, split HEAD per "At a restack stop"`;
+  if (message.startsWith('agent:'))
+    return `agent stop:     ${key}: ${message}; yours, make the change it names, commit it, then continue`;
+  return `user stop:      ${key}: ${message}; planned for the user, hand over with its message, never continue past it`;
+};
+
 const status = () => {
   const dir = requireRebase();
   const done = lines(readIfPresent(join(dir, 'done')));
@@ -86,12 +105,10 @@ const status = () => {
     `pre-rebase tip: ${readIfPresent(join(dir, 'orig-head')).trim()}`,
   );
   console.log(`stopped at:     ${done.at(-1) ?? '(nothing picked yet)'}`);
-  // A stop from the plan is a break right after stack-plan's _stop line, which printed the user's message.
-  const userStop = /\s_stop\s+'?([^']+)'?$/.exec(done.at(-2) ?? '')?.[1];
-  if (done.at(-1) === 'break' && userStop)
-    console.log(
-      `user stop:      ${userStop}, planned for the user; hand over with its message, never continue past it`,
-    );
+  // A stop from the plan is a break right after stack-plan's _stop line.
+  const stopKey = /\s_stop\s+'?([^']+)'?$/.exec(done.at(-2) ?? '')?.[1];
+  if (done.at(-1) === 'break' && stopKey)
+    console.log(stopLine(stopKey, stopMessage(stopKey)));
   console.log(
     `next:           ${todo[0] ?? '(nothing left)'}  (${todo.length} commands left)`,
   );

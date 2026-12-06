@@ -180,6 +180,8 @@ The line after the stop decides where it goes:
 - Anywhere else, it stops after the pick above it, and after any commits that fold into that pick. That is git's `edit`: `git commit --amend` changes the commit, and a new commit follows it in the same branch.
 - Two stops in a row are one stop, with the messages joined. `save` refuses a stop below the marker, a stop with no message, and a stop with no pick above it in its branch.
 
+stack-plan treats every message alike, but `/rebase-resolve` reads its start. A message starting `agent:` is one the agent carries out itself, such as `stop agent: in docs/x.md replace "a" with "b" and commit it as "docs: say b"`. A message starting `restack:` is a split the skill planned from a restack brief. Any other message stops the run for you.
+
 `save` stores the stops outside the file, so `export` writes them back. It marks each one as `>>> [break] stop <message>`, as it marks a saved move with `>>> [moved]`, and `save` ignores the marker. A stop at a branch's end is the git config key `branch.<name>.stackStop`, which `git branch -m` moves along, as it does for `needs`. A stop after a commit is a note in `refs/notes/stackplan-stop`, which follows the commit across rebases like its placement note. Deleting a `stop` line and saving removes the stop. In short mode, a stop after a commit that stays in its branch has no `pick` line to follow. Export shows it as a `# stop after` comment, and `save` leaves it as it is. Switch to full mode to change or remove it.
 
 A stop counts as a change to its branch, so the rebase starts low enough to reach it. In full mode it starts at the pick before the stop at the latest. `preview` lists the stops, and its replay runs straight through them.
