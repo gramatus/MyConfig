@@ -2967,12 +2967,40 @@ const ownCommitsWithSourceVersions = (
     .filter((commit) => !superseded.has(commit.sha))
     .map((commit) => sourceVersionOf.get(commit.sha) ?? commit);
 
+/** True where the PR's head already sits on the local tip of its base, so pushing the base alone makes the PR merge. */
+const clearedByBasePush = (pull: PullRequest) => {
+  if (!branchExists(pull.base)) return false;
+  const remote = remoteOf(pull.base);
+  return (
+    remote !== undefined &&
+    tipOf(pull.base) !== tipOf(remote) &&
+    isAncestor(pull.base, pull.head)
+  );
+};
+
+/** Conflicting PRs keyed by the base whose push alone clears them. */
+const conflictsClearedByPush = (pulls?: Map<string, PullRequest>) => {
+  const byBase = new Map<string, number[]>();
+  for (const pull of pulls?.values() ?? [])
+    if (pull.conflicting && clearedByBasePush(pull))
+      byBase.set(pull.base, [...(byBase.get(pull.base) ?? []), pull.number]);
+  return byBase;
+};
+
+const pushClearsPart = (numbers: number[] = []) =>
+  numbers.length
+    ? [
+        `${numbers.length === 1 ? 'PR' : 'PRs'} ${numbers.map((n) => `#${n}`).join(', ')} ${numbers.length === 1 ? 'conflicts' : 'conflict'} until this is pushed`,
+      ]
+    : [];
+
 /** Returns the comment line export writes above a __ branch: the state of its extracted copy, and the command that brings it back in sync. */
 const mirrorStatus = (
   source: string,
   sourcesBelow: string[],
   sourceCommits: Commit[],
   pulls?: Map<string, PullRequest>,
+  pushClears?: number[],
 ) => {
   const extracted = extractedNameOf(source);
   if (!branchExists(extracted)) {
@@ -3072,7 +3100,13 @@ const mirrorStatus = (
     ...(chained ? [`on a missing ${chained.on}`] : []),
     ...(onOldCopy ? [`on an old ${on}`] : []),
     ...(onOldBase ? [`on an old ${base}`] : []),
-    ...(pull?.conflicting ? [`conflicts with ${pull.base}`] : []),
+    ...(pull?.conflicting
+      ? [
+          clearedByBasePush(pull)
+            ? `conflicts with ${pull.base} until ${pull.base} is pushed`
+            : `conflicts with ${pull.base}`,
+        ]
+      : []),
     missing.length
       ? `${countOf(missing.length, 'commit')} behind`
       : stale
@@ -3089,6 +3123,7 @@ const mirrorStatus = (
         ]
       : []),
     ...originParts,
+    ...pushClearsPart(pushClears),
   ];
   return `${MIRROR_STATUS_PREFIX}${parts.join(' · ')}${command ? ` → ${command}` : ''}`;
 };
@@ -4625,6 +4660,7 @@ const exportPlan = () => {
       ? `rebase ${above}'s PR onto ${remote} on GitHub first, then stack-plan sync`
       : 'stack-plan sync';
   };
+  const pushClears = conflictsClearedByPush(pulls);
   const originStatus = (branch: string) => {
     if (!branchExists(branch)) return undefined;
     const origin = originState(branch, {
@@ -4633,7 +4669,7 @@ const exportPlan = () => {
       sameFiles: (remote) => syncFor(branch, remote),
     });
     return origin
-      ? `${ORIGIN_STATUS_PREFIX}${origin.parts.join(' · ')} → ${origin.command}`
+      ? `${ORIGIN_STATUS_PREFIX}${[...origin.parts, ...pushClearsPart(pushClears.get(branch))].join(' · ')} → ${origin.command}`
       : undefined;
   };
 
@@ -4646,6 +4682,7 @@ const exportPlan = () => {
           sources.slice(0, sources.indexOf(branch)),
           own.get(branch) ?? [],
           pulls,
+          pushClears.get(extractedNameOf(branch)),
         )
       : originStatus(branch);
     const ownCommits = (own.get(branch) ?? []).filter(

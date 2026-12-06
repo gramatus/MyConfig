@@ -257,6 +257,48 @@ test("export says a copy conflicts with its PR's base when GitHub reports the PR
   );
 });
 
+test("export says a conflict clears once the PR's base is pushed, where the PR's head already sits on the base's local tip, and marks that push on the base's line", (t) => {
+  const repo = makeRepo(t);
+  buildStack(repo, [
+    { branch: '__a', subject: 'add a', files: { 'a.txt': 'a\n' } },
+    { branch: '__b', subject: 'more a', files: { 'a.txt': 'a\nmore\n' } },
+  ]);
+  repo.addOrigin();
+  run(repo, 'extract', '--apply');
+  repo.git('push', '-q', '-u', 'origin', 'main', 'a', 'b');
+  repo.git('push', '-q', '-f', 'origin', 'main:refs/heads/a');
+  repo.git('fetch', '-q', 'origin');
+  const pull = (
+    number: number,
+    head: string,
+    base: string,
+    mergeable: 'MERGEABLE' | 'CONFLICTING',
+  ) => ({
+    number,
+    headRefName: head,
+    headRefOid: tip(repo, head),
+    baseRefName: base,
+    mergedAt: '',
+    mergeCommit: null,
+    mergeable,
+  });
+  repo.setPullRequests('open', [
+    pull(7, 'a', 'main', 'MERGEABLE'),
+    pull(8, 'b', 'a', 'CONFLICTING'),
+  ]);
+
+  run(repo, 'export');
+
+  assert.equal(
+    lineAbove(repo, '__b'),
+    '# mirror: b · PR #8 · conflicts with a until a is pushed · up to date',
+  );
+  assert.equal(
+    lineAbove(repo, '__a'),
+    '# mirror: a · PR #7 · up to date · 1 commit to push · PR #8 conflicts until this is pushed → git push origin a',
+  );
+});
+
 test('export leaves out how a copy differs from origin when origin only holds older versions of its commits and a rebuild comes first', (t) => {
   const repo = makeRepo(t);
   buildStack(repo, [
