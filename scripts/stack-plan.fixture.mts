@@ -79,6 +79,7 @@ export const makeRepo = (t: TestContext): Repo => {
       '[notes]',
       '  rewriteRef = refs/notes/target',
       '  rewriteRef = refs/notes/stackplan-reword*',
+      '  rewriteRef = refs/notes/stackplan-tip*',
       '[rebase]',
       '  updateRefs = true',
       '  missingCommitsCheck = error',

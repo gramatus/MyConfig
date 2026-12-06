@@ -19,6 +19,7 @@ import { dirname, join } from 'node:path';
 const NOTES_REF = 'refs/notes/target';
 const STOP_NOTES_REF = 'refs/notes/stackplan-stop';
 const REWORD_NOTES_REF = 'refs/notes/stackplan-reword';
+const TIP_NOTES_REF = 'refs/notes/stackplan-tip';
 const UNTAGGED_MARKER =
   '# ---- untagged: move each line above the update-ref of its branch ----';
 const EXPORTED_AT_PREFIX = '# exported-at: ';
@@ -36,6 +37,7 @@ const MOVED_MARKER = '>>> [moved]';
 const ADOPTED_MARKER = '>>> [adopted]';
 const STOP_MARKER = '>>> [break]';
 const REWORD_MARKER = '>>> [reword]';
+const TIP_MARKER = '>>> [tip]';
 const LOCAL_MARKER = '>>> [local]';
 const COPY_MARKER = '>>> [copy]';
 const MOVED_BRANCH_MARKER = '>>> [moved branch]';
@@ -615,6 +617,17 @@ const readCommitStops = (line: Commit[]) => readNotesOn(STOP_NOTES_REF, line);
 
 // A saved reword is a note holding the new message, carried across a rebase like a stop.
 const readRewords = (line: Commit[]) => readNotesOn(REWORD_NOTES_REF, line);
+
+// A tip rank orders the picks that end a branch, which the placement note cannot, since it names only the branch.
+const readTipRanks = (line: Commit[]) =>
+  new Map(
+    [...readNotesOn(TIP_NOTES_REF, line)].map(
+      ([sha, rank]) => [sha, Number(rank)] as const,
+    ),
+  );
+/** Sorts the commits that end a branch: unranked first in their order, then ranked by rank. */
+const byTipRank = (ranks: Map<string, number>) => (a: Commit, b: Commit) =>
+  (ranks.get(a.sha) ?? -1) - (ranks.get(b.sha) ?? -1);
 const firstLine = (message: string) => message.split('\n')[0];
 // git notes and git commit may each tidy whitespace, so only the text decides whether a reword has landed.
 const messageText = (message: string) =>
@@ -4483,6 +4496,7 @@ const exportPlan = () => {
   const stopLine = (message?: string) =>
     message ? [`${STOP_MARKER} stop ${message}`] : [];
   const rewords = readRewords(line);
+  const tipRanks = readTipRanks(line);
   const rewordMarker = (commit: Commit) =>
     rewords.has(commit.sha) ? `${REWORD_MARKER} ` : '';
   const linesOf = (commits: Commit[], marker = '') =>
@@ -4635,7 +4649,10 @@ const exportPlan = () => {
         )
       : originStatus(branch);
     const ownCommits = (own.get(branch) ?? []).filter(
-      (commit) => !leaving.has(commit.sha),
+      (commit) => !leaving.has(commit.sha) && !tipRanks.has(commit.sha),
+    );
+    const tipped = (own.get(branch) ?? []).filter(
+      (commit) => !leaving.has(commit.sha) && tipRanks.has(commit.sha),
     );
     const inBranch = full
       ? linesOf(ownCommits)
@@ -4644,7 +4661,14 @@ const exportPlan = () => {
           ...foldLines(commit),
           ...addressedStop(commit),
         ]);
-    const moving = linesOf(sections.get(branch)!, `${MOVED_MARKER} `);
+    const moving = [...sections.get(branch)!, ...tipped]
+      .sort(byTipRank(tipRanks))
+      .flatMap((commit) =>
+        linesOf(
+          [commit],
+          `${tipped.includes(commit) ? TIP_MARKER : MOVED_MARKER} `,
+        ),
+      );
     if (pulls && i === stopAt) out.push(PRS_STOP_MARKER);
     out.push(
       ...(marker ? [marker] : []),
@@ -4714,7 +4738,7 @@ const exportPlan = () => {
 
 const savePlan = () => {
   const wip = currentBranch();
-  const { line: history, branches, pending, branchOf } = readStack(wip);
+  const { line: history, branches, pending, own, branchOf } = readStack(wip);
   const { folding } = foldsBySubject(history);
   const historyShas = new Set(history.map((commit) => commit.sha));
   const full = readHeader(MODE_PREFIX) === 'full';
@@ -4746,6 +4770,8 @@ const savePlan = () => {
   // A stop after <sha> is placed by its SHA, so the lines around it neither place it nor see it.
   const addressedStops = new Map<string, { message: string; where: string }>();
   const belowMarker = new Set<string>();
+  // The picks above each update-ref, in file order, which short mode puts at the end of that branch.
+  const blocks = new Map<string, string[]>();
   const adoptions = new Map<string, Commit[]>();
   let heldAdopted: Commit[] = [];
   const placeAdopted = (branch: string) => {
@@ -4854,6 +4880,7 @@ const savePlan = () => {
         updateRefs.push(branch);
         steps.push({ updateRef: branch });
         for (const sha of held) targets.set(sha, branch);
+        blocks.set(branch, held);
         held = [];
         placeAdopted(branch);
         if (heldStop) branchStops.set(branch, heldStop.message);
@@ -4955,6 +4982,30 @@ const savePlan = () => {
   }
   // A folded commit stops existing, so its note goes rather than piling onto the commit it folds into.
   for (const sha of [...folded, ...folding.keys()]) targets.set(sha, undefined);
+  // Ranks record a block's file order, and only where it differs from the order the rebase would take without them.
+  const tipRanks = new Map<string, number>();
+  if (!full) {
+    const position = new Map(history.map((commit, i) => [commit.sha, i]));
+    let rank = 0;
+    for (const branch of updateRefs) {
+      const block = blocks.get(branch) ?? [];
+      const staying = (own.get(branch) ?? [])
+        .filter((commit) => !folding.has(commit.sha))
+        .map((commit) => commit.sha)
+        .filter((sha) => (targets.get(sha) ?? branch) === branch);
+      const movingIn = block.filter((sha) => branchOf.get(sha) !== branch);
+      const unranked = [
+        ...staying,
+        ...movingIn.sort((a, b) => position.get(a)! - position.get(b)!),
+      ];
+      const ranked = [
+        ...staying.filter((sha) => !block.includes(sha)),
+        ...block,
+      ];
+      if (ranked.join(' ') === unranked.join(' ')) continue;
+      for (const sha of block) tipRanks.set(sha, ++rank);
+    }
+  }
   if (full !== fullMode()) {
     errors.push(
       `the plan was exported in ${full ? 'full' : 'short'} mode, and the mode is now ${full ? 'short' : 'full'}; export again`,
@@ -5156,6 +5207,35 @@ const savePlan = () => {
       `adopted commits ${dryRun ? 'would change' : 'changed'} in ${adoptionsChanged} branch${adoptionsChanged === 1 ? '' : 'es'}`,
     );
 
+  // Full mode takes its order from the file, so it keeps no ranks.
+  const storedRanks = readTipRanks(history);
+  let ranksChanged = 0;
+  for (const commit of history) {
+    const wanted = tipRanks.get(commit.sha);
+    if (wanted === storedRanks.get(commit.sha)) continue;
+    ranksChanged++;
+    if (wanted !== undefined)
+      console.log(
+        `${yellow('tip')}  ${cyan(targets.get(commit.sha) ?? '')} #${wanted}${commitLine(commit)}`,
+      );
+    if (dryRun) continue;
+    if (wanted !== undefined)
+      git(
+        'notes',
+        `--ref=${TIP_NOTES_REF}`,
+        'add',
+        '-f',
+        '-m',
+        String(wanted),
+        commit.sha,
+      );
+    else git('notes', `--ref=${TIP_NOTES_REF}`, 'remove', commit.sha);
+  }
+  if (ranksChanged)
+    good(
+      `${countOf(ranksChanged, 'tip rank')} ${dryRun ? 'would change' : 'changed'}`,
+    );
+
   // Once stored, the note is the reword, so the file goes and export marks the commit instead.
   for (const { file, target } of rewording) {
     printReword(target, file.message);
@@ -5212,6 +5292,7 @@ const savePlan = () => {
     stops: { branches: branchStops, commits: commitStops, listed: stopCovered },
     adopted: adoptions,
     rewords,
+    tipRanks,
   };
 };
 
@@ -5684,8 +5765,23 @@ const tidyAfterRebase = (wip: string, cutBranches: string[]) => {
     );
   }
 
-  // A note on a commit now in the branch it names has done its job; the pre-rebase commits keep their copies.
   const stackOrder = desiredOrder(branches);
+  // A rank has done its job once its commit sits in a branch with no move still to run.
+  const landedRanks = [...readTipRanks(line).keys()].filter((sha) => {
+    const commit = line.find((candidate) => candidate.sha === sha)!;
+    return (
+      branchOf.has(sha) && !movesOut(commit, branchOf.get(sha), stackOrder, wip)
+    );
+  });
+  if (landedRanks.length) {
+    if (!dryRun)
+      git('notes', `--ref=${TIP_NOTES_REF}`, 'remove', ...landedRanks);
+    good(
+      `${countOf(landedRanks.length, 'tip rank')} ${dryRun ? 'would be cleared' : 'cleared'}, each one applied by this rebase`,
+    );
+  }
+
+  // A note on a commit now in the branch it names has done its job; the pre-rebase commits keep their copies.
   const landed = line.filter(
     (commit) =>
       commit.note &&
@@ -5864,8 +5960,15 @@ const shortRebase = (wip: string, planned?: Planned): Rebase | undefined => {
   const foldsLandIn = [...folding.values()].map(({ into }) =>
     moved.has(into.sha) ? into.note : (branchOf.get(into.sha) ?? wip),
   );
+  const unfolded = (commits: Commit[]) =>
+    commits.filter((commit) => !folding.has(commit.sha));
   const stops = stopsFor(line, [...order, wip], planned);
   const rewords = planned?.rewords ?? readRewords(line);
+  const ranks = planned?.tipRanks ?? readTipRanks(line);
+  const tipped = (branch: string) =>
+    unfolded(own.get(branch) ?? []).filter(
+      (commit) => !moved.has(commit.sha) && ranks.has(commit.sha),
+    );
   const commitLandsIn = (sha: string) => {
     const commit = line.find((candidate) => candidate.sha === sha);
     if (!commit || folding.has(sha)) return [];
@@ -5882,6 +5985,7 @@ const shortRebase = (wip: string, planned?: Planned): Rebase | undefined => {
     leaving.some((commit) => branchOf.get(commit.sha) === branch) ||
     foldsLandIn.includes(branch) ||
     stopsLandIn.includes(branch) ||
+    tipped(branch).length > 0 ||
     adopted.has(branch);
   let first = 0;
   while (
@@ -5939,17 +6043,22 @@ const shortRebase = (wip: string, planned?: Planned): Rebase | undefined => {
     if (message) reword(commit, message);
     if (stops.commits.has(commit.sha)) stop(`c:${commit.sha}`);
   };
-  const unfolded = (commits: Commit[]) =>
-    commits.filter((commit) => !folding.has(commit.sha));
   for (const branch of order.slice(first)) {
     const marker = branchMarker(branch, branches, order);
     if (marker) todo.push(marker);
     for (const commit of unfolded(own.get(branch) ?? []).filter(
-      (commit) => !moved.has(commit.sha),
+      (commit) => !moved.has(commit.sha) && !ranks.has(commit.sha),
     ))
       pickWithFolds(commit);
-    for (const commit of moves.filter((move) => move.note === branch))
-      pickWithFolds(commit, `${MOVED_MARKER} `);
+    const tips = new Set(tipped(branch).map((commit) => commit.sha));
+    for (const commit of [
+      ...moves.filter((move) => move.note === branch),
+      ...tipped(branch),
+    ].sort(byTipRank(ranks)))
+      pickWithFolds(
+        commit,
+        `${tips.has(commit.sha) ? TIP_MARKER : MOVED_MARKER} `,
+      );
     for (const commit of adopted.get(branch) ?? [])
       pick(commit, `${ADOPTED_MARKER} `);
     if (stops.branches.has(branch)) stop(`b:${branch}`);
@@ -6338,7 +6447,12 @@ const declareNeeds = ([name, ...needed]: string[]) => {
 const SNAPSHOT_REFS = 'refs/stackplan-snapshot';
 const SNAPSHOTS_KEPT = 10;
 const SNAPSHOT_CONFIG = /^(stackplan\..*|branch\..*\.stack[a-z]*)$/i;
-const SNAPSHOT_NOTES_REFS = [NOTES_REF, STOP_NOTES_REF, REWORD_NOTES_REF];
+const SNAPSHOT_NOTES_REFS = [
+  NOTES_REF,
+  STOP_NOTES_REF,
+  REWORD_NOTES_REF,
+  TIP_NOTES_REF,
+];
 
 type Snapshot = {
   stamp: string;

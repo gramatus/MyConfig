@@ -192,6 +192,36 @@ test('apply pauses after a commit a stop after line names in the middle of its b
   assert.match(output(resumed), /1 made at stops/);
 });
 
+test('apply in short mode moves a commit listed above its own branch to that branch tip, and verify clears its rank', (t) => {
+  const repo = makeRepo(t);
+  buildStack(repo, [
+    { branch: 'p1', subject: 'add one', files: { 'one.txt': 'one\n' } },
+    { branch: 'p2', subject: 'add two', files: { 'two.txt': 'two\n' } },
+  ]);
+  const one = tip(repo, 'p1');
+  addToLayer(repo, 'p1', ['p2'], 'add three', { 'three.txt': 'three\n' });
+  editPlan(repo, pickAbove(one, 'p1'));
+
+  const run = applied(repo);
+
+  assert.equal(subjects(repo, 'main..p1'), 'add one\nadd three');
+  assert.equal(subjects(repo, 'p1..p2'), 'add two');
+  assert.match(output(run), /tree matches the pre-rebase tip/);
+  assert.match(output(run), /1 tip rank cleared/);
+});
+
+test('apply in short mode ends a branch with the picks above its update-ref in file order, not history order', (t) => {
+  const { repo, waiting } = waitingCommit(t);
+  const four = repo.commit('add four', { 'four.txt': 'four\n' });
+  editPlan(repo, (lines) =>
+    pickAbove(waiting, 'p1')(pickAbove(four, 'p1')(lines)),
+  );
+
+  applied(repo);
+
+  assert.equal(subjects(repo, 'main..p1'), 'more one\nadd four\nadd one');
+});
+
 test('apply --no-edit pauses before the first pick without opening the editor, todo shows the plan, and continue --no-edit finishes and verifies', (t) => {
   const { repo, waiting } = waitingCommit(t);
   editPlan(repo, pickAbove(waiting, 'p1'));

@@ -204,6 +204,7 @@ git config --global rerere.autoupdate false
 git config --global notes.rewriteRef refs/notes/target '^refs/notes/target$'
 git config --global notes.rewriteRef 'refs/notes/stackplan-stop*' '^refs/notes/stackplan-stop\*$'
 git config --global notes.rewriteRef 'refs/notes/stackplan-reword*' '^refs/notes/stackplan-reword\*$'
+git config --global notes.rewriteRef 'refs/notes/stackplan-tip*' '^refs/notes/stackplan-tip\*$'
 
 if [ -e "/mnt/c/Program Files/Git/ucrt64/bin/git-credential-manager.exe" ]; then
   echo "############### Routing git credentials through the Windows GCM wrapper ###############"

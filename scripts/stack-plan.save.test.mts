@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
 
 import {
+  addToLayer,
   buildStack,
   editPlan,
   isPickOf,
@@ -27,6 +28,15 @@ const stopOn = (repo: Repo, sha: string) => {
   try {
     return repo
       .git('notes', '--ref=refs/notes/stackplan-stop', 'show', sha)
+      .trim();
+  } catch {
+    return '';
+  }
+};
+const rankOn = (repo: Repo, sha: string) => {
+  try {
+    return repo
+      .git('notes', '--ref=refs/notes/stackplan-tip', 'show', sha)
       .trim();
   } catch {
     return '';
@@ -225,6 +235,33 @@ test('save refuses a stop after a commit outside the stack', (t) => {
     insertAbove(`stop after ${onMain.slice(0, 10)} amend it`, isMarker),
     /is not in main\.\.wip; export again/,
   );
+});
+
+test('save ranks a commit listed above its own branch, export lists it there as >>> [tip], and a pick already at the tip gets no rank', (t) => {
+  const repo = makeRepo(t);
+  buildStack(repo, [
+    { branch: 'p1', subject: 'add one', files: { 'one.txt': 'one\n' } },
+    { branch: 'p2', subject: 'add two', files: { 'two.txt': 'two\n' } },
+  ]);
+  const one = tip(repo, 'p1');
+  addToLayer(repo, 'p1', ['p2'], 'add three', { 'three.txt': 'three\n' });
+  const three = tip(repo, 'p1');
+  editPlan(repo, pickAbove(three, 'p1'));
+  saved(repo);
+  assert.equal(rankOn(repo, three), '');
+  editPlan(repo, pickAbove(one, 'p1'));
+
+  saved(repo);
+
+  assert.equal(rankOn(repo, one), '1');
+  editPlan(repo, (lines) => {
+    const at = lines.indexOf('update-ref refs/heads/p1');
+    assert.match(
+      lines[at - 1],
+      new RegExp(`^pick ${one.slice(0, 10)} >>> \\[tip\\] add one$`),
+    );
+    return lines;
+  });
 });
 
 test('save refuses to adopt a commit main already holds', (t) => {
