@@ -320,6 +320,56 @@ test('export leaves out how a copy differs from origin when origin only holds ol
   );
 });
 
+/** `a` is pushed with PR #7, then rebuilt on a newer main and left unpushed, so origin differs from it only by that rebase. */
+const rebaseNotPushed = (
+  t: TestContext,
+  mergeable: 'MERGEABLE' | 'CONFLICTING',
+) => {
+  const repo = makeRepo(t);
+  buildStack(repo, [
+    { branch: '__a', subject: 'add a', files: { 'a.txt': 'a\n' } },
+  ]);
+  repo.addOrigin();
+  run(repo, 'extract', '--apply');
+  repo.git('push', '-q', '-u', 'origin', 'main', 'a');
+  repo.setPullRequests('open', [
+    {
+      number: 7,
+      headRefName: 'a',
+      headRefOid: tip(repo, 'a'),
+      baseRefName: 'main',
+      mergedAt: '',
+      mergeCommit: null,
+      mergeable,
+    },
+  ]);
+  landOnMain(repo, 'first on main', { 'first.txt': 'first\n' });
+  run(repo, 'extract', '--apply', '--rebase');
+  return repo;
+};
+
+test('export shortens a copy whose push would only rerun CI to "rebase not pushed", with no command', (t) => {
+  const repo = rebaseNotPushed(t, 'MERGEABLE');
+
+  run(repo, 'export');
+
+  assert.equal(
+    lineAbove(repo, '__a'),
+    '# mirror: a · PR #7 · up to date · rebase not pushed',
+  );
+});
+
+test('export keeps the push for a copy only rebased since the last push while GitHub reports its PR as conflicting', (t) => {
+  const repo = rebaseNotPushed(t, 'CONFLICTING');
+
+  run(repo, 'export');
+
+  assert.equal(
+    lineAbove(repo, '__a'),
+    '# mirror: a · PR #7 · conflicts with main · up to date · only rebased since the last push → git push --force-with-lease origin a',
+  );
+});
+
 /** `branch`, the only layer, gets a new version of its commit 'add a', and wip's commit is replayed onto it. */
 const amendLayer = (repo: Repo, branch: string) => {
   const notes = tip(repo, 'wip');

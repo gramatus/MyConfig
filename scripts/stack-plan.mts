@@ -2632,8 +2632,23 @@ const originState = (
       : ['only rebased since the last push'],
     command: `git push --force-with-lease origin ${branch}`,
     first: false,
+    rebaseOnly: !unpushed,
   };
 };
+
+const REBASE_NOT_PUSHED = 'rebase not pushed';
+
+/** True where origin differs only by a rebase that no conflict needs pushed, so the push would only rerun CI. */
+const pushIsOptional = (
+  origin: ReturnType<typeof originState>,
+  pulls: Map<string, PullRequest> | undefined,
+  branch: string,
+  pushClears: number[] = [],
+) =>
+  origin?.rebaseOnly === true &&
+  pulls !== undefined &&
+  !pulls.get(branch)?.conflicting &&
+  !pushClears.length;
 
 // The reflog finds where a lower copy stood before an amend or rebase rewrote it; the merge-base then falls one rewrite short.
 const forkPointOf = (below: string, extracted: string) => {
@@ -3080,8 +3095,9 @@ const mirrorStatus = (
   const stale =
     landedTip !== undefined || chained !== undefined || onOldCopy || onOldBase;
   const origin = originState(extracted, copyOriginCommands(extracted), true);
+  const optional = pushIsOptional(origin, pulls, extracted, pushClears);
   // Origin's new work comes into the copy first, the copy's into the source next, and a push goes last.
-  const command = origin?.first
+  const pending = origin?.first
     ? origin.command
     : unpaired.length && !held
       ? `stack-plan extract --from-copy ${source}`
@@ -3090,9 +3106,16 @@ const mirrorStatus = (
         : onOldBase
           ? 'stack-plan extract --rebase'
           : origin?.command;
+  const pushOnly = origin !== undefined && pending === origin.command;
+  const command = pushOnly && optional ? undefined : pending;
   // A rebuild's --apply prints the push, so origin's counts only matter where origin holds new work or its push is the command.
-  const originParts =
-    origin && (origin.first || command === origin.command) ? origin.parts : [];
+  const originParts = !origin
+    ? []
+    : pushOnly && optional
+      ? [REBASE_NOT_PUSHED]
+      : origin.first || pushOnly
+        ? origin.parts
+        : [];
   const parts = [
     extracted,
     ...(pulls ? [pull ? `PR #${pull.number}` : 'no PR'] : []),
@@ -4668,9 +4691,10 @@ const exportPlan = () => {
       newWork: (remote) => syncFor(branch, remote),
       sameFiles: (remote) => syncFor(branch, remote),
     });
-    return origin
-      ? `${ORIGIN_STATUS_PREFIX}${[...origin.parts, ...pushClearsPart(pushClears.get(branch))].join(' · ')} → ${origin.command}`
-      : undefined;
+    if (!origin) return undefined;
+    if (pushIsOptional(origin, pulls, branch, pushClears.get(branch)))
+      return `${ORIGIN_STATUS_PREFIX}${REBASE_NOT_PUSHED}`;
+    return `${ORIGIN_STATUS_PREFIX}${[...origin.parts, ...pushClearsPart(pushClears.get(branch))].join(' · ')} → ${origin.command}`;
   };
 
   // Marked as apply's todo marks them, so the file shows what the notes and saved order would move.
