@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 
 import {
+  addToLayer,
   buildStack,
   editPlan,
   makeRepo,
@@ -163,6 +164,32 @@ test('apply pauses at a stop with its message, and verify after continue counts 
     output(resumed),
     /tree matches the pre-rebase tip \S+, apart from files changed at stops: yarn\.lock/,
   );
+});
+
+test('apply pauses after a commit a stop after line names in the middle of its branch, so a commit made there lands below the commit above it', (t) => {
+  const repo = makeRepo(t);
+  buildStack(repo, [
+    { branch: 'p1', subject: 'add one', files: { 'one.txt': 'one\n' } },
+    { branch: 'p2', subject: 'add two', files: { 'two.txt': 'two\n' } },
+  ]);
+  const one = tip(repo, 'p1');
+  addToLayer(repo, 'p1', ['p2'], 'add three', { 'three.txt': 'three\n' });
+  editPlan(repo, (lines) =>
+    placeAbove(
+      lines,
+      `stop after ${one.slice(0, 10)} add the lockfile`,
+      (line) => line === 'update-ref refs/heads/p1',
+    ),
+  );
+
+  const paused = applied(repo);
+  assert.match(output(paused), /add the lockfile/);
+  repo.commit('add lockfile', { 'yarn.lock': 'lock\n' });
+  const resumed = repo.stackPlan('continue', '-b', 'main');
+
+  assert.equal(resumed.status, 0, output(resumed));
+  assert.equal(subjects(repo, 'main..p1'), 'add three\nadd lockfile\nadd one');
+  assert.match(output(resumed), /1 made at stops/);
 });
 
 test('apply --no-edit pauses before the first pick without opening the editor, todo shows the plan, and continue --no-edit finishes and verifies', (t) => {

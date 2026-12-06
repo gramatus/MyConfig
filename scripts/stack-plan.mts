@@ -4493,11 +4493,12 @@ const exportPlan = () => {
         ...foldLines(commit),
         ...stopLine(commitStops.get(commit.sha)),
       ]);
-  // Short mode lists no commit that stays put, so a stop or reword on one shows as a comment, and save leaves it as it is.
-  const stopComment = (commit: Commit) =>
+  // Short mode lists no commit that stays put, so its stop names the commit, and its reword shows as a comment save leaves alone.
+  const addressedStop = (commit: Commit) =>
     commitStops.has(commit.sha)
       ? [
-          `# stop after ${commit.sha.slice(0, 10)} ${commit.subject}: ${commitStops.get(commit.sha)}`,
+          `# ${commit.sha.slice(0, 10)} ${commit.subject}`,
+          `${STOP_MARKER} stop after ${commit.sha.slice(0, 10)} ${commitStops.get(commit.sha)}`,
         ]
       : [];
   const rewordComment = (commit: Commit) =>
@@ -4641,7 +4642,7 @@ const exportPlan = () => {
       : ownCommits.flatMap((commit) => [
           ...rewordComment(commit),
           ...foldLines(commit),
-          ...stopComment(commit),
+          ...addressedStop(commit),
         ]);
     const moving = linesOf(sections.get(branch)!, `${MOVED_MARKER} `);
     if (pulls && i === stopAt) out.push(PRS_STOP_MARKER);
@@ -4742,6 +4743,9 @@ const savePlan = () => {
   // The line after a stop places it: an update-ref or the marker makes it that branch's end, a pick the end of the pick above it.
   let heldStop: { message: string; where: string; after?: Commit } | undefined;
   let lastPick: Commit | undefined;
+  // A stop after <sha> is placed by its SHA, so the lines around it neither place it nor see it.
+  const addressedStops = new Map<string, { message: string; where: string }>();
+  const belowMarker = new Set<string>();
   const adoptions = new Map<string, Commit[]>();
   let heldAdopted: Commit[] = [];
   const placeAdopted = (branch: string) => {
@@ -4781,7 +4785,39 @@ const savePlan = () => {
         heldStop = undefined;
         return;
       }
+      if (line.startsWith('# stop after ')) {
+        errors.push(
+          `${where}: an older stack-plan wrote this stop as a comment, which save would drop; export again`,
+        );
+        return;
+      }
       if (!line || line.startsWith('#')) return;
+      const addressed = /^stop\s+after\s+([0-9a-f]{4,40})(?:\s+(.*))?$/.exec(
+        line,
+      );
+      if (addressed) {
+        const [, sha, message = ''] = addressed;
+        const commit = history.find((candidate) =>
+          candidate.sha.startsWith(sha),
+        );
+        const known = commit && addressedStops.get(commit.sha);
+        if (pastMarker) errors.push(`${where}: stop below the untagged marker`);
+        else if (!message.trim())
+          errors.push(
+            `${where}: stop needs a message, such as: stop after ${sha} run yarn install`,
+          );
+        else if (!commit)
+          errors.push(
+            `${where}: ${sha} is not in ${base}..${wip}; export again`,
+          );
+        else if (folding.has(commit.sha))
+          errors.push(
+            `${where}: ${sha} folds into ${folding.get(commit.sha)!.into.sha.slice(0, 10)} by its subject, so name that commit instead`,
+          );
+        else if (known) known.message += `; ${message.trim()}`;
+        else addressedStops.set(commit.sha, { message: message.trim(), where });
+        return;
+      }
       const fields = line.split(/\s+/);
       const amends = /^(?:fixup|f)$/.test(fields[0]) && fields[1] === '-C';
       const [verb, arg = ''] = amends ? [fields[0], fields[2]] : fields;
@@ -4890,8 +4926,10 @@ const savePlan = () => {
           steps.push({ pick: commit, verb: kind });
           if (kind === 'pick') lastPick = commit;
           if (kind !== 'pick') folded.add(commit.sha);
-          if (pastMarker) targets.set(commit.sha, undefined);
-          else held.push(commit.sha);
+          if (pastMarker) {
+            targets.set(commit.sha, undefined);
+            belowMarker.add(commit.sha);
+          } else held.push(commit.sha);
         }
       } else
         errors.push(
@@ -4900,6 +4938,21 @@ const savePlan = () => {
     });
 
   if (!pastMarker) errors.push('the untagged marker line is missing');
+  // A stop the file places by SHA joins one placed by position, as two stops in a row do.
+  for (const [sha, { message, where }] of addressedStops) {
+    if (folded.has(sha))
+      errors.push(
+        `${where}: ${sha.slice(0, 10)} folds into the pick above it, so name that pick instead`,
+      );
+    else if (belowMarker.has(sha) && !branchOf.has(sha))
+      errors.push(
+        `${where}: ${sha.slice(0, 10)} is untagged, below the marker`,
+      );
+    else {
+      const placed = commitStops.get(sha);
+      commitStops.set(sha, placed ? `${placed}; ${message}` : message);
+    }
+  }
   // A folded commit stops existing, so its note goes rather than piling onto the commit it folds into.
   for (const sha of [...folded, ...folding.keys()]) targets.set(sha, undefined);
   if (full !== fullMode()) {
@@ -5034,9 +5087,14 @@ const savePlan = () => {
     );
   }
 
-  // The file holds every branch's stop, but only the listed commits'; a commit stop on any other commit stays as it is.
+  // Export writes every stored stop, by position or by SHA, so one missing from the file was deleted.
   const storedBranchStops = readBranchStops([...updateRefs, wip]);
   const storedCommitStops = readCommitStops(history);
+  const stopCovered = new Set([
+    ...listed,
+    ...addressedStops.keys(),
+    ...storedCommitStops.keys(),
+  ]);
   let stopsChanged = 0;
   for (const branch of [...updateRefs, wip]) {
     const wanted = branchStops.get(branch) ?? '';
@@ -5050,7 +5108,7 @@ const savePlan = () => {
     else git('config', '--unset', stopKey(branch));
   }
   for (const commit of history.filter((candidate) =>
-    listed.has(candidate.sha),
+    stopCovered.has(candidate.sha),
   )) {
     const wanted = commitStops.get(commit.sha) ?? '';
     if (wanted === (storedCommitStops.get(commit.sha) ?? '')) continue;
@@ -5151,7 +5209,7 @@ const savePlan = () => {
     targets,
     order: updateRefs,
     steps: full ? steps : undefined,
-    stops: { branches: branchStops, commits: commitStops, listed },
+    stops: { branches: branchStops, commits: commitStops, listed: stopCovered },
     adopted: adoptions,
     rewords,
   };

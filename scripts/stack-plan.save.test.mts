@@ -23,6 +23,15 @@ const noteOn = (repo: Repo, sha: string) => {
     return '';
   }
 };
+const stopOn = (repo: Repo, sha: string) => {
+  try {
+    return repo
+      .git('notes', '--ref=refs/notes/stackplan-stop', 'show', sha)
+      .trim();
+  } catch {
+    return '';
+  }
+};
 const isMarker = (line: string) => line.startsWith('# ---- untagged');
 
 /** `p1` and `p2` add a file each, and one commit waits on wip, above `wip notes`. */
@@ -186,6 +195,35 @@ test('save refuses a stop with no message', (t) => {
     waiting,
     insertAbove('stop', (line) => line === 'update-ref refs/heads/p1'),
     /stop needs a message/,
+  );
+});
+
+test('save stores a stop after a commit that stays in its branch, export writes it back by SHA, and deleting that line removes it', (t) => {
+  const { repo } = waitingCommit(t);
+  const one = tip(repo, 'p1');
+  const line = `stop after ${one.slice(0, 10)} amend it`;
+  editPlan(repo, insertAbove(line, isMarker));
+  saved(repo);
+  assert.equal(stopOn(repo, one), 'amend it');
+  editPlan(repo, (lines) => {
+    assert.ok(lines.includes(`>>> [break] ${line}`), lines.join('\n'));
+    return lines.filter((candidate) => !candidate.includes('stop after'));
+  });
+
+  const run = saved(repo);
+
+  assert.equal(stopOn(repo, one), '');
+  assert.match(output(run), /unstop {2}after/);
+});
+
+test('save refuses a stop after a commit outside the stack', (t) => {
+  const { repo, waiting } = waitingCommit(t);
+  const onMain = tip(repo, 'main');
+  refused(
+    repo,
+    waiting,
+    insertAbove(`stop after ${onMain.slice(0, 10)} amend it`, isMarker),
+    /is not in main\.\.wip; export again/,
   );
 });
 

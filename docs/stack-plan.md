@@ -36,7 +36,7 @@ To cherry-pick a commit from outside the stack into a branch, add a `pick` line 
 
 To give a commit a new message, write a reword file, as "Rewording a commit" under step 2 describes. The next `preview` or `apply` picks it up.
 
-To have the next `apply` pause somewhere with a reminder, add a `stop <message>` line there. Right above a branch's `update-ref`, it pauses at the end of that branch. "Stops" under step 2 has the rest.
+To have the next `apply` pause somewhere with a reminder, add a `stop <message>` line there. Right above a branch's `update-ref`, it pauses at the end of that branch. To pause after a commit that has no line in short mode, add `stop after <sha> <message>` anywhere above the untagged marker. "Stops" under step 2 has the rest.
 
 The usual round is `export`, edit, `preview`, `apply`, `verify`. `save` alone is rarely needed, because `preview` and `apply` both save first.
 
@@ -180,9 +180,18 @@ The line after the stop decides where it goes:
 - Anywhere else, it stops after the pick above it, and after any commits that fold into that pick. That is git's `edit`: `git commit --amend` changes the commit, and a new commit follows it in the same branch.
 - Two stops in a row are one stop, with the messages joined. `save` refuses a stop below the marker, a stop with no message, and a stop with no pick above it in its branch.
 
+A `stop after <sha> <message>` line names its commit instead, so it works in short mode for a commit that stays in its branch and has no `pick` line. The SHA places it, not the line's position. It can sit anywhere above the untagged marker, and the lines around it neither place it nor are placed by it. It stops after that commit and after any commits that fold into it, as a stop after a pick does:
+
+```text
+# 2dc2e03ab0 fix(commitsign): put the branch back when fix stops
+stop after 2dc2e03ab0 amend the codespace hunk out
+```
+
+The commit must be in `<base>..wip`. `save` refuses a commit that folds into another, by its subject or as `fixup` or `squash` in the plan, and a waiting commit listed below the marker. Where a commit has both a stop by SHA and a stop by position, the messages are joined into one stop, as for two stops in a row.
+
 stack-plan treats every message alike, but `/rebase-resolve` reads its start. A message starting `agent:` is one the agent carries out itself, such as `stop agent: in docs/x.md replace "a" with "b" and commit it as "docs: say b"`. A message starting `restack:` is a split the skill planned from a restack brief. Any other message stops the run for you.
 
-`save` stores the stops outside the file, so `export` writes them back. It marks each one as `>>> [break] stop <message>`, as it marks a saved move with `>>> [moved]`, and `save` ignores the marker. A stop at a branch's end is the git config key `branch.<name>.stackStop`, which `git branch -m` moves along, as it does for `needs`. A stop after a commit is a note in `refs/notes/stackplan-stop`, which follows the commit across rebases like its placement note. Deleting a `stop` line and saving removes the stop. In short mode, a stop after a commit that stays in its branch has no `pick` line to follow. Export shows it as a `# stop after` comment, and `save` leaves it as it is. Switch to full mode to change or remove it.
+`save` stores the stops outside the file, so `export` writes them back. It marks each one as `>>> [break] stop <message>`, as it marks a saved move with `>>> [moved]`, and `save` ignores the marker. A stop at a branch's end is the git config key `branch.<name>.stackStop`, which `git branch -m` moves along, as it does for `needs`. A stop after a commit is a note in `refs/notes/stackplan-stop`, which follows the commit across rebases like its placement note. Deleting a `stop` line and saving removes the stop. In short mode, a stop after a commit that stays in its branch has no `pick` line to follow, so export writes it as `>>> [break] stop after <sha> <message>`, with the commit's subject in a comment above it. A plan file from an older stack-plan shows such a stop as a `# stop after` comment, and `save` refuses it, because ignoring the comment would remove the stop. Export again to get the new form.
 
 A stop counts as a change to its branch, so the rebase starts low enough to reach it. In full mode it starts at the pick before the stop at the latest. `preview` lists the stops, and its replay runs straight through them.
 
