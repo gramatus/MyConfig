@@ -52,29 +52,35 @@ const readConfig = (...args: string[]) => {
   }
 };
 
-// Without an argument, the cut is the top branch stack-plan flags as waiting for extraction, in the saved stack order.
-const topWaitingBranch = () => {
-  const flagged = new Set(
-    readConfig('--get-regexp', '^branch\\..*\\.stackwaiting$')
+// Without an argument, the cut is the top unmarked branch below the unfinished marker, in the saved stack order.
+const topFinishedBranch = () => {
+  const unfinished = new Set(
+    readConfig('--get-regexp', '^branch\\..*\\.stackunfinished$')
       .split('\n')
       .filter((line) => line.endsWith(' true'))
       .map((line) => line.slice('branch.'.length, line.lastIndexOf('.'))),
   );
   const order = readConfig('--get', 'stackplan.order').trim().split(/\s+/);
-  return order.findLast((branch) => flagged.has(branch));
+  const firstUnfinished = order.findIndex((branch) => unfinished.has(branch));
+  return order
+    .slice(0, firstUnfinished === -1 ? order.length : firstUnfinished)
+    .findLast((branch) => branch && !branch.startsWith('__'));
 };
 
 const args = process.argv.slice(2);
 const named = args[0] && !args[0].startsWith('-') ? args.shift() : undefined;
-const lastReady = named ?? topWaitingBranch();
+const lastReady = named ?? topFinishedBranch();
 const extractableArgs = args;
 if (!lastReady) {
   console.error(
-    'No branch waits for extraction: name the last ready branch, or move the waiting marker in stackplan.txt and save.\nUsage: candidates.mts [<last-ready-branch>] [--base <ref>]',
+    'No unmarked branch sits below the unfinished marker: name the last ready branch.\nUsage: candidates.mts [<last-ready-branch>] [--base <ref>]',
   );
   process.exit(2);
 }
-if (!named) console.log(`cut:    ${lastReady}, the top waiting branch`);
+if (!named)
+  console.log(
+    `cut:    ${lastReady}, the top branch below the unfinished marker`,
+  );
 readGit(mainCheckout, 'rev-parse', '--verify', `refs/heads/${lastReady}`);
 
 // --upto keeps the branches above the cut out of the chains, so their needs cannot join branches below it.

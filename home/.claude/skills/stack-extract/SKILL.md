@@ -19,7 +19,7 @@ Find out which branches in the stack can become `__` branches, the extract sourc
 | `/stack-extract mark`, or the user's word after a report that proposes none | Step 4: renames the branches the report listed to their `__` names and exports the plan with them in place |
 | `/stack-extract extract` | Step 5: creates or moves forward the extracted copies |
 
-**Every branch up to and including `<last-ready-branch>` is ready for extraction, and nothing above it is.** The user runs this command only when that holds, so never ask about a single branch's readiness, and never offer a branch above the cut. Where the argument is missing, the cut is the top branch above the waiting marker in `stackplan.txt`, which `candidates.mts` finds and prints as its `cut:` line. Where no branch waits, it says so: ask for the argument then.
+**Every branch up to and including `<last-ready-branch>` is ready for extraction, and nothing above it is.** The user runs this command only when that holds, so never ask about a single branch's readiness, and never offer a branch above the cut. Where the argument is missing, the cut is the top branch below the unfinished marker in `stackplan.txt`, leaving out `__` branches, which `candidates.mts` finds and prints as its `cut:` line. Where no such branch exists, it says so: ask for the argument then.
 
 **Never mark or write the brief in the report's own turn.** The user reads the report first and decides. A report that proposes chain breaks leads to the brief, never to mark, because the moves change what each candidate holds: the user runs `/rebase-resolve`, then this command again. Between step 4 and step 5 the user runs `stack-plan preview`, `apply` and `verify` themselves where the `__` block has to move, and they create the pull requests themselves from `branchcommands.md`.
 
@@ -33,7 +33,7 @@ Find out which branches in the stack can become `__` branches, the extract sourc
 
 | Script | Does |
 | --- | --- |
-| `candidates.mts [<last-ready-branch>]` | Takes the top waiting branch as the cut where none is given. Runs `stack-plan extractable --json --upto <last-ready-branch>`, which tests only the branches up to the cut, saves the result as `candidates.json`, and saves each candidate's own change as `<branch>.diff`, with `/` turned into `-` |
+| `candidates.mts [<last-ready-branch>]` | Takes the top branch below the unfinished marker as the cut where none is given. Runs `stack-plan extractable --json --upto <last-ready-branch>`, which tests only the branches up to the cut, saves the result as `candidates.json`, and saves each candidate's own change as `<branch>.diff`, with `/` turned into `-` |
 | `worktree.mts open` | Adds the worktree at `.agent-context/.tmp/stack-extract` and links every `node_modules` |
 | `worktree.mts goto <ref>` | Discards what the last checks left, sparing the `node_modules` links, and checks out the ref detached. Then runs `dotnet restore <solution> --locked-mode` for each tracked `.slnx` or `.sln`, where a `packages.lock.json` is tracked |
 | `worktree.mts close` | Removes the links, then the worktree |
