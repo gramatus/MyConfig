@@ -4745,6 +4745,9 @@ const exportPlan = () => {
       ({ branch, i }) =>
         (i >= waitingFrom && i < waitingTo) !== isWaiting(branch),
     );
+  // With no branch between them, a blank line keeps the two markers from reading as one.
+  const waitingMarker =
+    waitingTo === unfinishedFrom ? [WAITING_MARKER, ''] : [WAITING_MARKER];
   const waitLines = (branch: string) => {
     const needs = declaredNeeds(branch, branches);
     const blocked = readConfig(blockedKey(branch));
@@ -4814,7 +4817,7 @@ const exportPlan = () => {
         ),
       );
     if (pulls && i === stopAt) out.push(PRS_STOP_MARKER);
-    if (i === waitingTo) out.push(WAITING_MARKER);
+    if (i === waitingTo) out.push(...waitingMarker);
     if (i === unfinishedFrom) out.push(UNFINISHED_MARKER);
     out.push(
       ...(marker ? [marker] : []),
@@ -4829,7 +4832,7 @@ const exportPlan = () => {
     );
   });
   if (pulls && stopAt === branches.length) out.push(PRS_STOP_MARKER);
-  if (waitingTo === branches.length) out.push(WAITING_MARKER);
+  if (waitingTo === branches.length) out.push(...waitingMarker);
   if (unfinishedFrom === branches.length) out.push(UNFINISHED_MARKER, '');
   const staying = sections.get(wip)!;
   out.push(

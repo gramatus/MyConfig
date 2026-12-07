@@ -547,6 +547,19 @@ test("export writes the waiting marker after the top waiting branch, with that b
   assert.doesNotMatch(output(exported), /waiting branches are not one block/);
 });
 
+test('export puts a blank line between the waiting and unfinished markers when no branch sits between them', (t) => {
+  const { repo } = waitingCommit(t);
+  repo.git('config', 'branch.p1.stackWaiting', 'true');
+  repo.git('config', 'branch.p2.stackWaiting', 'true');
+
+  run(repo, 'export');
+
+  const lines = planLines(repo);
+  const at = lines.findIndex(isWaitingMarker);
+  assert.equal(lines[at + 1], '', lines.join('\n'));
+  assert.ok(isUnfinishedMarker(lines[at + 2]), lines.join('\n'));
+});
+
 test('export warns when a waiting branch sits above one that does not wait, because save would flag every branch below the marker', (t) => {
   const { repo } = waitingCommit(t);
   repo.git('config', 'branch.p2.stackWaiting', 'true');
