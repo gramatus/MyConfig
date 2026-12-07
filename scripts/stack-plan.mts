@@ -4027,6 +4027,10 @@ const extractableBranches = () => {
     ),
   );
   const today = new Date().toISOString().slice(0, 10);
+  // --upto names the last ready branch, so every branch it tests waits for extraction from now on.
+  if (uptoBranch)
+    for (const branch of tested.filter((name) => !isWaiting(name)))
+      git('config', waitingKey(branch), 'true');
   for (const branch of tested.filter(isWaiting)) {
     const reason = blockerOf.get(branch) ?? conflictOf.get(branch);
     if (reason) git('config', blockedKey(branch), `${reason} (as of ${today})`);

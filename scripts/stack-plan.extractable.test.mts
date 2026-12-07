@@ -115,6 +115,24 @@ test('extractable keeps a dated reason for a waiting branch that cannot leave, a
   assert.equal(blockedReason(repo, 'p2'), '');
 });
 
+test('extractable --upto flags every branch it tests as waiting, and keeps the reason for one that cannot leave', (t) => {
+  const repo = makeRepo(t);
+  buildStack(repo, [
+    { branch: 'p1', subject: 'edit readme', files: { 'README.md': 'p1\n' } },
+    { branch: 'p2', subject: 'add two', files: { 'two.txt': 'two\n' } },
+  ]);
+  landOnMain(repo, 'edit readme on main', { 'README.md': 'main\n' });
+
+  report(repo, '--upto', 'p1');
+
+  assert.equal(
+    repo.git('config', '--get', 'branch.p1.stackWaiting').trim(),
+    'true',
+  );
+  assert.throws(() => repo.git('config', '--get', 'branch.p2.stackWaiting'));
+  assert.match(blockedReason(repo, 'p1'), /^conflicts with main itself/);
+});
+
 test('extractable keeps no reason for a branch that does not wait', (t) => {
   const repo = makeRepo(t);
   buildStack(repo, [
