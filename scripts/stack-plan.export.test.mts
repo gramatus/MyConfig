@@ -475,3 +475,43 @@ test("export still shows a copy as behind when its commit shares the source's su
     '# mirror: a · 1 commit behind · 1 commit only on a → stack-plan extract',
   );
 });
+
+const isUnfinishedMarker = (line: string) =>
+  line.startsWith('# ---- unfinished');
+
+test('export writes the unfinished marker right after the last update-ref when no branch is unfinished', (t) => {
+  const { repo } = waitingCommit(t);
+
+  run(repo, 'export');
+
+  const lines = planLines(repo);
+  const at = lines.findIndex(isUnfinishedMarker);
+  assert.equal(lines[at - 2], 'update-ref refs/heads/p2', lines.join('\n'));
+  assert.ok(at < lines.findIndex(isMarker), lines.join('\n'));
+});
+
+test('export writes the unfinished marker right above the lowest unfinished branch', (t) => {
+  const { repo } = waitingCommit(t);
+  repo.git('config', 'branch.p2.stackUnfinished', 'true');
+
+  const exported = run(repo, 'export');
+
+  assert.ok(
+    isUnfinishedMarker(lineAbove(repo, 'p2')),
+    planLines(repo).join('\n'),
+  );
+  assert.doesNotMatch(output(exported), /not the top block/);
+});
+
+test('export warns when an unfinished branch sits below a finished one, because save would mark every branch below the marker', (t) => {
+  const { repo } = waitingCommit(t);
+  repo.git('config', 'branch.p1.stackUnfinished', 'true');
+
+  const exported = run(repo, 'export');
+
+  assert.ok(
+    isUnfinishedMarker(lineAbove(repo, 'p1')),
+    planLines(repo).join('\n'),
+  );
+  assert.match(output(exported), /unfinished branches are not the top block/);
+});

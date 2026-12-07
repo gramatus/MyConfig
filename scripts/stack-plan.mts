@@ -22,6 +22,8 @@ const REWORD_NOTES_REF = 'refs/notes/stackplan-reword';
 const TIP_NOTES_REF = 'refs/notes/stackplan-tip';
 const UNTAGGED_MARKER =
   '# ---- untagged: move each line above the update-ref of its branch ----';
+const UNFINISHED_MARKER =
+  '# ---- unfinished: the branches below are in progress; add new branches above this line ----';
 const EXPORTED_AT_PREFIX = '# exported-at: ';
 const PRE_REBASE_PREFIX = '# pre-rebase: ';
 const MODE_PREFIX = '# mode: ';
@@ -582,6 +584,11 @@ const declaredNeeds = (branch: string, branches: string[]) =>
   readConfigAll(needsKey(branch)).flatMap(
     (need) => stackBranchNamed(need, branches) ?? [],
   );
+
+// An unfinished flag lives in the branch's config too, so a rename keeps it.
+const unfinishedKey = (branch: string) => `branch.${branch}.stackUnfinished`;
+const isUnfinished = (branch: string) =>
+  readConfig(unfinishedKey(branch)) === 'true';
 
 // A stop at a branch's end lives in the branch's config, so git branch -m carries it along like a need.
 const stopKey = (branch: string) => `branch.${branch}.stackStop`;
@@ -4621,6 +4628,7 @@ const exportPlan = () => {
     '# A pick of a commit from outside the stack adopts it: apply cherry-picks it into that branch.',
     '# stop <message> pauses the next apply there and prints the message: right above an',
     '# update-ref or the untagged marker at the end of that branch, else after the pick above it.',
+    '# The branches below the unfinished marker are in progress: add new branches above it.',
     ...(full
       ? [
           `# Full mode: every commit since ${base} is listed, and the rebase follows this order.`,
@@ -4666,6 +4674,12 @@ const exportPlan = () => {
         `#${pull.number} (${branch}) targets ${pull.base}, not ${below}`,
       );
   });
+
+  const unfinishedAt = branches.findIndex(isUnfinished);
+  const unfinishedFrom = unfinishedAt === -1 ? branches.length : unfinishedAt;
+  const unfinishedSplit = branches
+    .slice(unfinishedFrom)
+    .some((branch) => !isUnfinished(branch));
 
   const sources = branches.filter(isExtractSource);
   const firstSourceAt = branches.findIndex(isExtractSource);
@@ -4731,6 +4745,7 @@ const exportPlan = () => {
         ),
       );
     if (pulls && i === stopAt) out.push(PRS_STOP_MARKER);
+    if (i === unfinishedFrom) out.push(UNFINISHED_MARKER);
     out.push(
       ...(marker ? [marker] : []),
       ...(status ? [status] : []),
@@ -4743,6 +4758,7 @@ const exportPlan = () => {
     );
   });
   if (pulls && stopAt === branches.length) out.push(PRS_STOP_MARKER);
+  if (unfinishedFrom === branches.length) out.push(UNFINISHED_MARKER, '');
   const staying = sections.get(wip)!;
   out.push(
     ...linesOf(
@@ -4795,6 +4811,10 @@ const exportPlan = () => {
     attention(
       `the ${EXTRACT_SOURCE_PREFIX} branches are not one block; the other-stacks marker follows the last one`,
     );
+  if (unfinishedSplit)
+    attention(
+      'the unfinished branches are not the top block; the unfinished marker sits above the lowest one, and save marks every branch below it',
+    );
 };
 
 const savePlan = () => {
@@ -4823,6 +4843,8 @@ const savePlan = () => {
   const folded = new Set<string>();
   let held: string[] = [];
   let pastMarker = false;
+  // The update-refs after the unfinished marker are the unfinished branches; no marker means none.
+  let unfinishedFrom: number | undefined;
   const branchStops = new Map<string, string>();
   const commitStops = new Map<string, string>();
   // The line after a stop places it: an update-ref or the marker makes it that branch's end, a pick the end of the pick above it.
@@ -4870,6 +4892,14 @@ const savePlan = () => {
         pastMarker = true;
         if (heldStop) branchStops.set(wip, heldStop.message);
         heldStop = undefined;
+        return;
+      }
+      if (line === UNFINISHED_MARKER) {
+        if (pastMarker)
+          errors.push(`${where}: unfinished marker below the untagged marker`);
+        else if (unfinishedFrom !== undefined)
+          errors.push(`${where}: the unfinished marker is listed twice`);
+        else unfinishedFrom = updateRefs.length;
         return;
       }
       if (line.startsWith('# stop after ')) {
@@ -5198,6 +5228,30 @@ const savePlan = () => {
       `stack order ${dryRun ? 'would be saved' : 'saved'} in git config ${ORDER_KEY}`,
     );
   }
+
+  const unfinished = new Set(
+    unfinishedFrom === undefined ? [] : updateRefs.slice(unfinishedFrom),
+  );
+  let unfinishedChanged = 0;
+  for (const branch of updateRefs) {
+    const wanted = unfinished.has(branch);
+    if (wanted === isUnfinished(branch)) continue;
+    unfinishedChanged++;
+    console.log(
+      `${yellow(wanted ? 'unfinished' : 'finished')}  ${cyan(branch)}`,
+    );
+    if (dryRun) continue;
+    if (wanted) git('config', unfinishedKey(branch), 'true');
+    else git('config', '--unset', unfinishedKey(branch));
+  }
+  if (unfinishedChanged)
+    good(
+      `${countOf(unfinishedChanged, 'unfinished flag')} ${dryRun ? 'would change' : 'changed'}`,
+    );
+  for (const branch of created.filter((name) => unfinished.has(name)))
+    attention(
+      `${branch} is new and sits below the unfinished marker, so it counts as unfinished`,
+    );
 
   // Export writes every stored stop, by position or by SHA, so one missing from the file was deleted.
   const storedBranchStops = readBranchStops([...updateRefs, wip]);

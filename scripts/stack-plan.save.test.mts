@@ -303,3 +303,89 @@ test('save refuses fixup in short mode, because only full mode folds by the plan
     /fixup needs full mode/,
   );
 });
+
+const isUnfinishedMarker = (line: string) =>
+  line.startsWith('# ---- unfinished');
+const unfinishedFlag = (repo: Repo, branch: string) => {
+  try {
+    return repo
+      .git('config', '--get', `branch.${branch}.stackUnfinished`)
+      .trim();
+  } catch {
+    return '';
+  }
+};
+const moveUnfinishedMarker =
+  (target: (line: string) => boolean) => (lines: string[]) =>
+    placeAbove(lines, lines.find(isUnfinishedMarker)!, target);
+
+test('save flags the branches below the unfinished marker, and clears the flags when the marker moves back up past them', (t) => {
+  const { repo } = waitingCommit(t);
+  editPlan(
+    repo,
+    moveUnfinishedMarker((line) => line === 'update-ref refs/heads/p2'),
+  );
+
+  const run = saved(repo);
+
+  assert.equal(unfinishedFlag(repo, 'p2'), 'true');
+  assert.equal(unfinishedFlag(repo, 'p1'), '');
+  assert.match(output(run), /1 unfinished flag changed/);
+
+  editPlan(repo, moveUnfinishedMarker(isMarker));
+  saved(repo);
+
+  assert.equal(unfinishedFlag(repo, 'p2'), '');
+});
+
+test('save -n lists an unfinished flag and sets none', (t) => {
+  const { repo } = waitingCommit(t);
+  editPlan(
+    repo,
+    moveUnfinishedMarker((line) => line === 'update-ref refs/heads/p2'),
+  );
+
+  const run = saved(repo, '-n');
+
+  assert.match(output(run), /^unfinished {2}p2$/m);
+  assert.equal(unfinishedFlag(repo, 'p2'), '');
+});
+
+test('save refuses the unfinished marker below the untagged marker', (t) => {
+  const { repo, waiting } = waitingCommit(t);
+  refused(
+    repo,
+    waiting,
+    (lines) => [
+      ...lines.filter((line) => !isUnfinishedMarker(line)),
+      lines.find(isUnfinishedMarker)!,
+    ],
+    /unfinished marker below the untagged marker/,
+  );
+});
+
+test('save warns that a new branch below the unfinished marker counts as unfinished', (t) => {
+  const { repo, waiting } = waitingCommit(t);
+  editPlan(repo, (lines) => {
+    const moved = moveUnfinishedMarker(
+      (line) => line === 'update-ref refs/heads/p2',
+    )(lines);
+    const at = moved.indexOf('update-ref refs/heads/p2');
+    return pickAbove(
+      waiting,
+      'p3',
+    )([
+      ...moved.slice(0, at + 1),
+      'update-ref refs/heads/p3',
+      ...moved.slice(at + 1),
+    ]);
+  });
+
+  const run = saved(repo);
+
+  assert.equal(unfinishedFlag(repo, 'p3'), 'true');
+  assert.match(
+    output(run),
+    /p3 is new and sits below the unfinished marker, so it counts as unfinished/,
+  );
+});

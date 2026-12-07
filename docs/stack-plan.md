@@ -38,6 +38,8 @@ To cherry-pick a commit from outside the stack into a branch, add a `pick` line 
 
 To give a commit a new message, write a reword file, as "Rewording a commit" under step 2 describes. The next `preview` or `apply` picks it up.
 
+To mark the top branches as still in progress, move the unfinished marker line above the lowest of them. A new branch then goes above the marker, below them. "Unfinished branches" under step 2 has the rest.
+
 To have the next `apply` pause somewhere with a reminder, add a `stop <message>` line there. Right above a branch's `update-ref`, it pauses at the end of that branch. To pause after a commit that has no line in short mode, add `stop after <sha> <message>` anywhere above the untagged marker. "Stops" under step 2 has the rest.
 
 The usual round is `export`, edit, `preview`, `apply`, `verify`. `save` alone is rarely needed, because `preview` and `apply` both save first.
@@ -121,6 +123,26 @@ Commits tagged in an earlier round are exported already sitting in their section
 Export also asks `gh` for the open pull requests and writes `# --- PRs stop here ---` above the first branch that has none. A pick placed above that line lands in a branch already under review. Export warns about a PR that sits above a branch with no PR, and about one whose base is not the branch below it. When `gh` cannot list the PRs, export warns and leaves the marker out.
 
 Branches named with a `__` prefix are extract sources, which step 8 describes. Export writes a `# mirror:` line above each one, giving the state of its extracted copy, and `# --- Other stacks stop here ---` below the last one. It warns about a PR branch above a `__` branch, because pushing it would carry that branch's commits, and about `__` branches that do not form one block.
+
+#### Unfinished branches
+
+The plan file has a second marker, `# ---- unfinished: the branches below are in progress; add new branches above this line ----`, between the branches and the wip section. Every `update-ref` below it is an unfinished branch, which is work still in progress that should stay at the top of the stack. A new branch, such as one `/stack-review` creates for commits that fit no branch, goes above the marker, so finished work lands below the unfinished branches rather than on top of them. Placing a commit on an unfinished branch is still fine.
+
+```text
+update-ref refs/heads/feat/pr-merge-order
+
+# ---- unfinished: the branches below are in progress; add new branches above this line ----
+update-ref refs/heads/architecture-harvest
+
+update-ref refs/heads/docs/more-measurements
+
+pick 692f3ff99b TMP: add hook sharing stuff
+# ---- untagged: move each line above the update-ref of its branch ----
+```
+
+`save` stores each unfinished branch as the git config key `branch.<name>.stackUnfinished`, which `git branch -m` moves along, as it does for `needs`. It lists each flag it sets as `unfinished` and each it clears as `finished`. Export writes the marker back above the lowest flagged branch, or right after the last branch where none is flagged. To finish a branch, move the marker below its `update-ref` line. To flag one, move the marker above it. A plan without the marker, such as one exported by an older stack-plan, flags no branch.
+
+`save` refuses the marker below the untagged marker, or listed twice. It warns about a new branch below the marker, because that branch counts as unfinished too. Export warns when a flagged branch sits below one that is not flagged, because the marker then sits above the lowest flagged one, and the next `save` flags every branch below it.
 
 #### Getting back in sync
 
