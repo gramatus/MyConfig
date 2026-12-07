@@ -40,6 +40,8 @@ To give a commit a new message, write a reword file, as "Rewording a commit" und
 
 To mark the top branches as still in progress, move the unfinished marker line above the lowest of them. A new branch then goes above the marker, below them. "Unfinished branches" under step 2 has the rest.
 
+To mark the bottom branches as ready to leave the stack, move the waiting marker line below the top of them. A `wait <message>` line right above a branch's `update-ref` notes what it waits for. "Waiting branches" under step 2 has the rest.
+
 To have the next `apply` pause somewhere with a reminder, add a `stop <message>` line there. Right above a branch's `update-ref`, it pauses at the end of that branch. To pause after a commit that has no line in short mode, add `stop after <sha> <message>` anywhere above the untagged marker. "Stops" under step 2 has the rest.
 
 The usual round is `export`, edit, `preview`, `apply`, `verify`. `save` alone is rarely needed, because `preview` and `apply` both save first.
@@ -143,6 +145,31 @@ pick 692f3ff99b TMP: add hook sharing stuff
 `save` stores each unfinished branch as the git config key `branch.<name>.stackUnfinished`, which `git branch -m` moves along, as it does for `needs`. It lists each flag it sets as `unfinished` and each it clears as `finished`. Export writes the marker back above the lowest flagged branch, or right after the last branch where none is flagged. To finish a branch, move the marker below its `update-ref` line. To flag one, move the marker above it. A plan without the marker, such as one exported by an older stack-plan, flags no branch.
 
 `save` refuses the marker below the untagged marker, or listed twice. It warns about a new branch below the marker, because that branch counts as unfinished too. Export warns when a flagged branch sits below one that is not flagged, because the marker then sits above the lowest flagged one, and the next `save` flags every branch below it.
+
+#### Waiting branches
+
+A third marker, `# ---- waiting for extraction stops here: the branches above it are ready to leave ----`, closes a block at the bottom of the main stack. Every `update-ref` between it and the last `# --- PRs stop here ---` or `# --- Other stacks stop here ---` line above it is a waiting branch: finished, and ready to leave the stack as a pull request of its own, whether or not it can leave yet. Step 8 describes leaving. The block sits directly above the `__` block, where `mark` puts the branches it renames, so marking a waiting branch moves it no further than the block's own edge.
+
+```text
+# --- Other stacks stop here ---
+# needs: __feat/azure
+# blocked: needs __feat/azure, __fix/better-main-reading, whose copies sit in separate stacks, and a pull request has one base (as of 2026-12-07)
+wait the review of #41
+update-ref refs/heads/fix/fixture-issues
+
+# ---- waiting for extraction stops here: the branches above it are ready to leave ----
+update-ref refs/heads/docs/more-measurements
+```
+
+`save` stores each waiting branch as the git config key `branch.<name>.stackWaiting`, and lists each flag it sets as `waiting` and each it clears as `not waiting`. A `__` branch is never flagged. Export writes the marker back after the top flagged branch, or right above the bottom branch of the main stack where none is flagged. To flag a branch, move the marker below its `update-ref` line. To take one out, move the marker above it. A plan without the marker flags no branch. A plan exported when `gh` could not list PRs has no PR marker, so a `save` then counts every branch from the bottom of the stack up to the marker.
+
+Three lines above a branch's `update-ref` say what it waits for:
+
+- `wait <message>` is your own note. `save` stores it as `branch.<name>.stackWaitFor`, and export writes it back. Delete the line to forget it. It may sit on any branch, and only right above an `update-ref` or another `wait` or `stop` line there.
+- `# blocked: <reason> (as of <date>)` is why `extractable` last found the branch could not leave. It writes the reason as `branch.<name>.stackBlocked` for each waiting branch it tests, and clears it from each one that can leave. A branch above `--upto` keeps whatever it had. `save` ignores the line, and forgets the reason when it clears the branch's waiting flag.
+- `# needs: <branches>` lists the needs declared with `stack-plan needs`, on any branch. `save` ignores it.
+
+`save` refuses the waiting marker below the untagged marker or the unfinished marker, or listed twice, and a `wait` line with no `update-ref` below it. `mark` forgets the flag, the note and the reason, which `git branch -m` would otherwise carry to the `__` name. Export warns when the flagged branches are not one block above the PR branches and the `__` block, because the next `save` flags every branch between that block and the marker.
 
 #### Getting back in sync
 
@@ -444,7 +471,7 @@ stack-plan extract --apply
 
 Some branches in a stack do not depend on the branches below them, and could be pull requests of their own on the base. `extract` lets such a branch leave the stack while wip keeps its commits. Inside the stack the branch keeps a `__` prefix, as in `__skills/foo`, and is called an extract source. Its extracted copy is the branch named without the prefix, `skills/foo`, and it sits on the base rather than in the stack. The prefix is reserved for this, so every `__` branch in the stack is an extract source.
 
-`stack-plan extractable` finds the candidates. It tests each branch above the PR branches and the `__` block, and changes nothing. A branch is a candidate when two in-memory replays are clean:
+`stack-plan extractable` finds the candidates. It tests each branch above the PR branches and the `__` block. It changes nothing but the dated reason it keeps for each waiting branch, as "Waiting branches" under step 2 describes. A branch is a candidate when two in-memory replays are clean:
 
 - Its own commits replayed onto `--base`. When that conflicts, it adds the branches below that change the conflicting files, under any name those files had since the base, and tries again, so a branch that needs another one is reported together with it. Once the replay is clean, it drops each added branch, bottom up, whose absence still leaves it clean, so a branch that only touches the same file elsewhere does not join. A needed branch that has a PR makes the branch no candidate, and the reason ends with the `stack-plan mark` line that marks that PR branch and every one below it, so the branch can stack on it. A needed branch in the `__` block becomes the bottom of the branch's chain, so the branch stacks on that branch's extracted copy. The output shows that member as `marked already`, `--json` gives it `marked: true`, and the `mark` line leaves it out. The chain is the whole `__` chain that branch sits in, as `extract` works it out, so the branch goes on the copy of that chain's top member. A `__` branch whose copy already sits on a lower `__` branch's copy needs that branch, because `extract` keeps the copy there, so the copies of one PR stack form one chain even where nothing in the text links them. A branch that needs `__` branches whose copies sit in separate stacks, such as two PR stacks on the base, is no candidate, because a pull request has one base. It can leave once all but one of those stacks have merged.
 - The stack replayed with the branch, and any branches it needs, moved to just above the PR branches and the `__` block. That is the todo a `preview` of the move would run.

@@ -24,6 +24,8 @@ const UNTAGGED_MARKER =
   '# ---- untagged: move each line above the update-ref of its branch ----';
 const UNFINISHED_MARKER =
   '# ---- unfinished: the branches below are in progress; add new branches above this line ----';
+const WAITING_MARKER =
+  '# ---- waiting for extraction stops here: the branches above it are ready to leave ----';
 const EXPORTED_AT_PREFIX = '# exported-at: ';
 const PRE_REBASE_PREFIX = '# pre-rebase: ';
 const MODE_PREFIX = '# mode: ';
@@ -589,6 +591,19 @@ const declaredNeeds = (branch: string, branches: string[]) =>
 const unfinishedKey = (branch: string) => `branch.${branch}.stackUnfinished`;
 const isUnfinished = (branch: string) =>
   readConfig(unfinishedKey(branch)) === 'true';
+
+// The waiting flag, its hand-written note and extractable's reason live in the branch's config, like the unfinished flag.
+const waitingKey = (branch: string) => `branch.${branch}.stackWaiting`;
+const isWaiting = (branch: string) => readConfig(waitingKey(branch)) === 'true';
+const waitForKey = (branch: string) => `branch.${branch}.stackWaitFor`;
+const blockedKey = (branch: string) => `branch.${branch}.stackBlocked`;
+const unsetConfig = (key: string) => {
+  if (readConfig(key)) git('config', '--unset', key);
+};
+const forgetWaiting = (branch: string) => {
+  for (const key of [waitingKey, waitForKey, blockedKey])
+    unsetConfig(key(branch));
+};
 
 // A stop at a branch's end lives in the branch's config, so git branch -m carries it along like a need.
 const stopKey = (branch: string) => `branch.${branch}.stackStop`;
@@ -4003,6 +4018,20 @@ const extractableBranches = () => {
           .map((member) => member.name),
       ),
   );
+  // Each tested waiting branch keeps why it cannot leave, dated, for export to show; one that can leave keeps none.
+  const conflictOf = new Map(
+    chainReports.flatMap((report) =>
+      report.moveConflict
+        ? report.members.map((member) => [member.name, report.moveConflict!])
+        : [],
+    ),
+  );
+  const today = new Date().toISOString().slice(0, 10);
+  for (const branch of tested.filter(isWaiting)) {
+    const reason = blockerOf.get(branch) ?? conflictOf.get(branch);
+    if (reason) git('config', blockedKey(branch), `${reason} (as of ${today})`);
+    else unsetConfig(blockedKey(branch));
+  }
 
   if (asJson) {
     const blocked = [...blockerOf].map(([name, reason]) => ({ name, reason }));
@@ -4169,6 +4198,8 @@ const markBranches = (names: string[]) => {
       `${(error as Error).message}${undo.length ? `\nTo undo the renames so far: ${undo.join('; ')}` : ''}`,
     );
   }
+  // git branch -m carried the waiting state along, and an extract source waits no longer.
+  for (const source of sourceOf.values()) forgetWaiting(source);
   // git branch -m took the upstream to the __ name, but the PR's branch is the copy.
   for (const name of keptPulls) {
     const source = sourceOf.get(name)!;
@@ -4629,6 +4660,8 @@ const exportPlan = () => {
     '# stop <message> pauses the next apply there and prints the message: right above an',
     '# update-ref or the untagged marker at the end of that branch, else after the pick above it.',
     '# The branches below the unfinished marker are in progress: add new branches above it.',
+    '# The branches above the waiting marker, up to the other stacks, are ready to leave the stack.',
+    '# wait <message> right above an update-ref notes what that branch waits for.',
     ...(full
       ? [
           `# Full mode: every commit since ${base} is listed, and the rebase follows this order.`,
@@ -4686,6 +4719,33 @@ const exportPlan = () => {
   const sourcesSplit = branches
     .slice(firstSourceAt, firstSourceAt + sources.length)
     .some((branch) => !isExtractSource(branch));
+
+  // The waiting block starts above the PR branches and the __ block, and the marker follows its top flagged branch.
+  const waitingFrom = Math.max(
+    pulls ? stopAt : 0,
+    branches.findLastIndex(isExtractSource) + 1,
+  );
+  // Save refuses the waiting marker below the unfinished one, so a flag above that marker only warns.
+  const waitingTo = Math.max(
+    waitingFrom,
+    Math.min(branches.findLastIndex(isWaiting) + 1, unfinishedFrom),
+  );
+  const waitingSplit = branches
+    .map((branch, i) => ({ branch, i }))
+    .some(
+      ({ branch, i }) =>
+        (i >= waitingFrom && i < waitingTo) !== isWaiting(branch),
+    );
+  const waitLines = (branch: string) => {
+    const needs = declaredNeeds(branch, branches);
+    const blocked = readConfig(blockedKey(branch));
+    const note = readConfig(waitForKey(branch));
+    return [
+      ...(needs.length ? [`# needs: ${needs.join(', ')}`] : []),
+      ...(blocked ? [`# blocked: ${blocked}`] : []),
+      ...(note ? [`wait ${note}`] : []),
+    ];
+  };
 
   // sync refuses an origin stack that is not one line, as when a fix was pushed below a PR that was not rebased onto it.
   const syncFor = (branch: string, remote: string) => {
@@ -4745,6 +4805,7 @@ const exportPlan = () => {
         ),
       );
     if (pulls && i === stopAt) out.push(PRS_STOP_MARKER);
+    if (i === waitingTo) out.push(WAITING_MARKER);
     if (i === unfinishedFrom) out.push(UNFINISHED_MARKER);
     out.push(
       ...(marker ? [marker] : []),
@@ -4753,11 +4814,13 @@ const exportPlan = () => {
       ...moving,
       ...adoptedLines(branch),
       ...stopLine(branchStops.get(branch)),
+      ...waitLines(branch),
       `update-ref refs/heads/${branch}\n`,
       ...(branch === sources.at(-1) ? [OTHER_STACKS_STOP_MARKER] : []),
     );
   });
   if (pulls && stopAt === branches.length) out.push(PRS_STOP_MARKER);
+  if (waitingTo === branches.length) out.push(WAITING_MARKER);
   if (unfinishedFrom === branches.length) out.push(UNFINISHED_MARKER, '');
   const staying = sections.get(wip)!;
   out.push(
@@ -4815,6 +4878,10 @@ const exportPlan = () => {
     attention(
       'the unfinished branches are not the top block; the unfinished marker sits above the lowest one, and save marks every branch below it',
     );
+  if (waitingSplit)
+    attention(
+      'the waiting branches are not one block above the PR branches and the __ block; the waiting marker follows the top one, and save flags every branch between them',
+    );
 };
 
 const savePlan = () => {
@@ -4845,6 +4912,11 @@ const savePlan = () => {
   let pastMarker = false;
   // The update-refs after the unfinished marker are the unfinished branches; no marker means none.
   let unfinishedFrom: number | undefined;
+  // The update-refs between the last PR or other-stacks marker and the waiting marker are the waiting branches.
+  let waitingFrom = 0;
+  let waitingTo: number | undefined;
+  const waitNotes = new Map<string, string>();
+  let heldWait: { message: string; where: string } | undefined;
   const branchStops = new Map<string, string>();
   const commitStops = new Map<string, string>();
   // The line after a stop places it: an update-ref or the marker makes it that branch's end, a pick the end of the pick above it.
@@ -4892,6 +4964,11 @@ const savePlan = () => {
         pastMarker = true;
         if (heldStop) branchStops.set(wip, heldStop.message);
         heldStop = undefined;
+        if (heldWait)
+          errors.push(
+            `${heldWait.where}: a wait goes right above an update-ref`,
+          );
+        heldWait = undefined;
         return;
       }
       if (line === UNFINISHED_MARKER) {
@@ -4900,6 +4977,20 @@ const savePlan = () => {
         else if (unfinishedFrom !== undefined)
           errors.push(`${where}: the unfinished marker is listed twice`);
         else unfinishedFrom = updateRefs.length;
+        return;
+      }
+      if (line === PRS_STOP_MARKER || line === OTHER_STACKS_STOP_MARKER) {
+        if (waitingTo === undefined) waitingFrom = updateRefs.length;
+        return;
+      }
+      if (line === WAITING_MARKER) {
+        if (pastMarker)
+          errors.push(`${where}: waiting marker below the untagged marker`);
+        else if (unfinishedFrom !== undefined)
+          errors.push(`${where}: waiting marker below the unfinished marker`);
+        else if (waitingTo !== undefined)
+          errors.push(`${where}: the waiting marker is listed twice`);
+        else waitingTo = updateRefs.length;
         return;
       }
       if (line.startsWith('# stop after ')) {
@@ -4950,6 +5041,21 @@ const savePlan = () => {
         else heldStop = { message, where, after: lastPick };
         return;
       }
+      if (verb === 'wait') {
+        const message = line.slice(verb.length).trim();
+        if (pastMarker) errors.push(`${where}: wait below the untagged marker`);
+        else if (!message)
+          errors.push(
+            `${where}: wait needs a message, such as: wait the review of #12`,
+          );
+        else if (heldWait) heldWait.message += `; ${message}`;
+        else heldWait = { message, where };
+        return;
+      }
+      if (heldWait && verb !== 'update-ref') {
+        errors.push(`${heldWait.where}: a wait goes right above an update-ref`);
+        heldWait = undefined;
+      }
       if (heldStop && verb !== 'update-ref') {
         // The stop note would sit on the outside commit, which the rebase replaces with a copy outside base..wip.
         if (heldStop.after && !historyShas.has(heldStop.after.sha))
@@ -4976,6 +5082,8 @@ const savePlan = () => {
         placeAdopted(branch);
         if (heldStop) branchStops.set(branch, heldStop.message);
         heldStop = undefined;
+        if (heldWait) waitNotes.set(branch, heldWait.message);
+        heldWait = undefined;
         lastPick = undefined;
       } else if (Object.hasOwn(VERBS, verb)) {
         const kind = amends ? 'amend' : VERBS[verb];
@@ -5051,7 +5159,7 @@ const savePlan = () => {
         }
       } else
         errors.push(
-          `${where}: expected pick, fixup, fixup -C, squash, stop or update-ref, got "${verb}"`,
+          `${where}: expected pick, fixup, fixup -C, squash, stop, wait or update-ref, got "${verb}"`,
         );
     });
 
@@ -5251,6 +5359,51 @@ const savePlan = () => {
   for (const branch of created.filter((name) => unfinished.has(name)))
     attention(
       `${branch} is new and sits below the unfinished marker, so it counts as unfinished`,
+    );
+
+  // A plan without the waiting marker, as an older stack-plan wrote, flags no branch; an extract source never waits.
+  const waitingBranches = new Set(
+    waitingTo === undefined
+      ? []
+      : updateRefs
+          .slice(waitingFrom, waitingTo)
+          .filter((branch) => !isExtractSource(branch)),
+  );
+  let waitingChanged = 0;
+  for (const branch of updateRefs) {
+    const wanted = waitingBranches.has(branch);
+    if (wanted === isWaiting(branch)) continue;
+    waitingChanged++;
+    console.log(
+      `${yellow(wanted ? 'waiting' : 'not waiting')}  ${cyan(branch)}`,
+    );
+    if (dryRun) continue;
+    if (wanted) git('config', waitingKey(branch), 'true');
+    else {
+      unsetConfig(waitingKey(branch));
+      // extractable's reason is only kept for waiting branches.
+      unsetConfig(blockedKey(branch));
+    }
+  }
+  if (waitingChanged)
+    good(
+      `${countOf(waitingChanged, 'waiting flag')} ${dryRun ? 'would change' : 'changed'}`,
+    );
+  let waitNotesChanged = 0;
+  for (const branch of updateRefs) {
+    const wanted = waitNotes.get(branch) ?? '';
+    if (wanted === readConfig(waitForKey(branch))) continue;
+    waitNotesChanged++;
+    console.log(
+      `${yellow(wanted ? 'wait' : 'unwait')}  ${cyan(branch)}${wanted ? `: ${wanted}` : ''}`,
+    );
+    if (dryRun) continue;
+    if (wanted) git('config', waitForKey(branch), wanted);
+    else unsetConfig(waitForKey(branch));
+  }
+  if (waitNotesChanged)
+    good(
+      `${countOf(waitNotesChanged, 'wait note')} ${dryRun ? 'would change' : 'changed'}`,
     );
 
   // Export writes every stored stop, by position or by SHA, so one missing from the file was deleted.

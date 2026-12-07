@@ -389,3 +389,79 @@ test('save warns that a new branch below the unfinished marker counts as unfinis
     /p3 is new and sits below the unfinished marker, so it counts as unfinished/,
   );
 });
+
+const isWaitingMarker = (line: string) => line.startsWith('# ---- waiting');
+const branchConfig = (repo: Repo, branch: string, key: string) => {
+  try {
+    return repo.git('config', '--get', `branch.${branch}.${key}`).trim();
+  } catch {
+    return '';
+  }
+};
+const moveWaitingMarker =
+  (target: (line: string) => boolean) => (lines: string[]) =>
+    placeAbove(lines, lines.find(isWaitingMarker)!, target);
+
+test('save flags the branches above the waiting marker, and clears the flag and the reason when the marker moves back down past them', (t) => {
+  const { repo } = waitingCommit(t);
+  editPlan(
+    repo,
+    moveWaitingMarker((line) => line === 'update-ref refs/heads/p2'),
+  );
+
+  const run = saved(repo);
+
+  assert.equal(branchConfig(repo, 'p1', 'stackWaiting'), 'true');
+  assert.equal(branchConfig(repo, 'p2', 'stackWaiting'), '');
+  assert.match(output(run), /1 waiting flag changed/);
+
+  repo.git('config', 'branch.p1.stackBlocked', 'conflicts (as of 2026-12-07)');
+  editPlan(
+    repo,
+    moveWaitingMarker((line) => line === 'update-ref refs/heads/p1'),
+  );
+  saved(repo);
+
+  assert.equal(branchConfig(repo, 'p1', 'stackWaiting'), '');
+  assert.equal(branchConfig(repo, 'p1', 'stackBlocked'), '');
+});
+
+test("save keeps a wait note above an update-ref as that branch's, and forgets it once the line is gone", (t) => {
+  const { repo } = waitingCommit(t);
+  editPlan(repo, (lines) =>
+    placeAbove(
+      lines,
+      'wait the review of #12',
+      (line) => line === 'update-ref refs/heads/p1',
+    ),
+  );
+
+  saved(repo);
+
+  assert.equal(branchConfig(repo, 'p1', 'stackWaitFor'), 'the review of #12');
+
+  editPlan(repo, (lines) => lines.filter((line) => !line.startsWith('wait ')));
+  saved(repo);
+
+  assert.equal(branchConfig(repo, 'p1', 'stackWaitFor'), '');
+});
+
+test('save refuses a wait that no update-ref follows', (t) => {
+  const { repo, waiting } = waitingCommit(t);
+  refused(
+    repo,
+    waiting,
+    (lines) => placeAbove(lines, 'wait the review of #12', isMarker),
+    /a wait goes right above an update-ref/,
+  );
+});
+
+test('save refuses the waiting marker below the unfinished marker', (t) => {
+  const { repo, waiting } = waitingCommit(t);
+  refused(
+    repo,
+    waiting,
+    (lines) => placeAbove(lines, lines.find(isWaitingMarker)!, isMarker),
+    /waiting marker below the unfinished marker/,
+  );
+});

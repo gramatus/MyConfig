@@ -139,6 +139,20 @@ test('mark rewrites the note of a waiting commit placed in the branch to name it
   assert.equal(noteOn(repo, waiting), '__p2');
 });
 
+test('mark forgets the waiting flag, the wait note and the reason, which git branch -m would carry to the __ name', (t) => {
+  const repo = threeBranches(t);
+  repo.git('config', 'branch.p1.stackWaiting', 'true');
+  repo.git('config', 'branch.p1.stackWaitFor', 'the review of #12');
+  repo.git('config', 'branch.p1.stackBlocked', 'conflicts (as of 2026-12-07)');
+
+  run(repo, 'mark', 'p1');
+
+  assert.throws(
+    () => repo.git('config', '--get-regexp', '^branch\\.(__)?p1\\.'),
+    'no branch.p1 or branch.__p1 key is left',
+  );
+});
+
 test('mark -n prints the rename and the move and changes nothing', (t) => {
   const repo = threeBranches(t);
 

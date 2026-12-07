@@ -87,6 +87,46 @@ test('extractable blocks a branch that conflicts with main itself, since no bran
   ]);
 });
 
+const blockedReason = (repo: Repo, branch: string) => {
+  try {
+    return repo.git('config', '--get', `branch.${branch}.stackBlocked`).trim();
+  } catch {
+    return '';
+  }
+};
+
+test('extractable keeps a dated reason for a waiting branch that cannot leave, and clears it from one that can', (t) => {
+  const repo = makeRepo(t);
+  buildStack(repo, [
+    { branch: 'p1', subject: 'edit readme', files: { 'README.md': 'p1\n' } },
+    { branch: 'p2', subject: 'add two', files: { 'two.txt': 'two\n' } },
+  ]);
+  landOnMain(repo, 'edit readme on main', { 'README.md': 'main\n' });
+  repo.git('config', 'branch.p1.stackWaiting', 'true');
+  repo.git('config', 'branch.p2.stackWaiting', 'true');
+  repo.git('config', 'branch.p2.stackBlocked', 'stale (as of 2026-01-01)');
+
+  report(repo);
+
+  assert.match(
+    blockedReason(repo, 'p1'),
+    /^conflicts with main itself \(README\.md\) \(as of \d{4}-\d{2}-\d{2}\)$/,
+  );
+  assert.equal(blockedReason(repo, 'p2'), '');
+});
+
+test('extractable keeps no reason for a branch that does not wait', (t) => {
+  const repo = makeRepo(t);
+  buildStack(repo, [
+    { branch: 'p1', subject: 'edit readme', files: { 'README.md': 'p1\n' } },
+  ]);
+  landOnMain(repo, 'edit readme on main', { 'README.md': 'main\n' });
+
+  report(repo);
+
+  assert.equal(blockedReason(repo, 'p1'), '');
+});
+
 test('extractable chains a branch that renames a file with the one below it that edited the file under its old name, rather than blaming main', (t) => {
   const repo = makeRepo(t);
   repo.commit('initial', { 'old.txt': 'one\ntwo\nthree\nfour\nfive\nsix\n' });

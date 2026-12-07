@@ -515,3 +515,43 @@ test('export warns when an unfinished branch sits below a finished one, because 
   );
   assert.match(output(exported), /unfinished branches are not the top block/);
 });
+
+const isWaitingMarker = (line: string) => line.startsWith('# ---- waiting');
+
+test('export writes the waiting marker right above the bottom branch when no branch waits', (t) => {
+  const { repo } = waitingCommit(t);
+
+  run(repo, 'export');
+
+  assert.ok(isWaitingMarker(lineAbove(repo, 'p1')), planLines(repo).join('\n'));
+});
+
+test("export writes the waiting marker after the top waiting branch, with that branch's needs, extractable's reason and its wait note above its update-ref", (t) => {
+  const { repo } = waitingCommit(t);
+  repo.git('config', 'branch.p2.stackWaiting', 'true');
+  repo.git('config', 'branch.p1.stackWaiting', 'true');
+  repo.git('config', '--add', 'branch.p2.stackNeeds', 'p1');
+  repo.git('config', 'branch.p2.stackBlocked', 'conflicts (as of 2026-12-07)');
+  repo.git('config', 'branch.p2.stackWaitFor', 'the review of #12');
+
+  const exported = run(repo, 'export');
+
+  const lines = planLines(repo);
+  const at = lines.indexOf('update-ref refs/heads/p2');
+  assert.deepEqual(lines.slice(at - 3, at), [
+    '# needs: p1',
+    '# blocked: conflicts (as of 2026-12-07)',
+    'wait the review of #12',
+  ]);
+  assert.ok(isWaitingMarker(lines[at + 2]), lines.join('\n'));
+  assert.doesNotMatch(output(exported), /waiting branches are not one block/);
+});
+
+test('export warns when a waiting branch sits above one that does not wait, because save would flag every branch below the marker', (t) => {
+  const { repo } = waitingCommit(t);
+  repo.git('config', 'branch.p2.stackWaiting', 'true');
+
+  const exported = run(repo, 'export');
+
+  assert.match(output(exported), /waiting branches are not one block/);
+});
