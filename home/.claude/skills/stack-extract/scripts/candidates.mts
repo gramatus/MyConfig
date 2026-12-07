@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Saves each extract candidate up to the last ready branch, with its own change, for the stack-extract skill to read.
-// Usage: candidates.mts <last-ready-branch> [--base <ref>]; ../SKILL.md says when to run it.
+// Usage: candidates.mts [<last-ready-branch>] [--base <ref>]; ../SKILL.md says when to run it.
 
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -44,11 +44,37 @@ const resultsPath = join(
 
 const fileNameOf = (branch: string) => branch.replaceAll('/', '-');
 
-const [lastReady, ...extractableArgs] = process.argv.slice(2);
-if (!lastReady || lastReady.startsWith('-')) {
-  console.error('Usage: candidates.mts <last-ready-branch> [--base <ref>]');
+const readConfig = (...args: string[]) => {
+  try {
+    return readGit(mainCheckout, 'config', ...args);
+  } catch {
+    return '';
+  }
+};
+
+// Without an argument, the cut is the top branch stack-plan flags as waiting for extraction, in the saved stack order.
+const topWaitingBranch = () => {
+  const flagged = new Set(
+    readConfig('--get-regexp', '^branch\\..*\\.stackwaiting$')
+      .split('\n')
+      .filter((line) => line.endsWith(' true'))
+      .map((line) => line.slice('branch.'.length, line.lastIndexOf('.'))),
+  );
+  const order = readConfig('--get', 'stackplan.order').trim().split(/\s+/);
+  return order.findLast((branch) => flagged.has(branch));
+};
+
+const args = process.argv.slice(2);
+const named = args[0] && !args[0].startsWith('-') ? args.shift() : undefined;
+const lastReady = named ?? topWaitingBranch();
+const extractableArgs = args;
+if (!lastReady) {
+  console.error(
+    'No branch waits for extraction: name the last ready branch, or move the waiting marker in stackplan.txt and save.\nUsage: candidates.mts [<last-ready-branch>] [--base <ref>]',
+  );
   process.exit(2);
 }
+if (!named) console.log(`cut:    ${lastReady}, the top waiting branch`);
 readGit(mainCheckout, 'rev-parse', '--verify', `refs/heads/${lastReady}`);
 
 // --upto keeps the branches above the cut out of the chains, so their needs cannot join branches below it.

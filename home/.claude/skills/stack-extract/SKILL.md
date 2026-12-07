@@ -1,7 +1,7 @@
 ---
 name: stack-extract
 description: Find the ready stack branches that could leave the stack as pull requests of their own, check that each still builds without the branches below it, then mark them as __ branches and extract them on the user's word. Typed only, because typing it approves the worktree operations, checks, renames and extract its scripts perform.
-argument-hint: <last-ready-branch> | checks <last-ready-branch> | brief | mark | extract
+argument-hint: [<last-ready-branch>] | checks [<last-ready-branch>] | brief | mark | extract
 disable-model-invocation: true
 ---
 
@@ -13,19 +13,19 @@ Find out which branches in the stack can become `__` branches, the extract sourc
 
 | Invocation | Does |
 | --- | --- |
-| `/stack-extract <last-ready-branch>` | Steps 1 and 2 and the report, without step 3's build checks. Changes nothing in the stack |
-| `/stack-extract checks <last-ready-branch>` | Steps 1 to 3 and the report. Changes nothing in the stack |
+| `/stack-extract [<last-ready-branch>]` | Steps 1 and 2 and the report, without step 3's build checks. Changes nothing in the stack but the reasons `extractable` keeps for waiting branches |
+| `/stack-extract checks [<last-ready-branch>]` | Steps 1 to 3 and the report. Changes nothing in the stack but those reasons |
 | `/stack-extract brief`, or the user's word after a report that proposes chain breaks | "Write the brief": writes the report's chain breaks into the restack brief for `/rebase-resolve` |
 | `/stack-extract mark`, or the user's word after a report that proposes none | Step 4: renames the branches the report listed to their `__` names and exports the plan with them in place |
 | `/stack-extract extract` | Step 5: creates or moves forward the extracted copies |
 
-**Every branch up to and including `<last-ready-branch>` is ready for extraction, and nothing above it is.** The user runs this command only when that holds, so never ask about a single branch's readiness, and never offer a branch above the cut. Where the argument is missing, ask for it.
+**Every branch up to and including `<last-ready-branch>` is ready for extraction, and nothing above it is.** The user runs this command only when that holds, so never ask about a single branch's readiness, and never offer a branch above the cut. Where the argument is missing, the cut is the top branch above the waiting marker in `stackplan.txt`, which `candidates.mts` finds and prints as its `cut:` line. Where no branch waits, it says so: ask for the argument then.
 
 **Never mark or write the brief in the report's own turn.** The user reads the report first and decides. A report that proposes chain breaks leads to the brief, never to mark, because the moves change what each candidate holds: the user runs `/rebase-resolve`, then this command again. Between step 4 and step 5 the user runs `stack-plan preview`, `apply` and `verify` themselves where the `__` block has to move, and they create the pull requests themselves from `branchcommands.md`.
 
 ## What typing this command approves
 
-**The user typing `/stack-extract` approves what this skill's scripts and the mode's `stack-plan` command do, and nothing else**: adding, cleaning, moving and removing one scratch worktree, linking the main checkout's `node_modules` into it, running `dotnet restore --locked-mode` in it through `worktree.mts goto`, saving results under `.agent-context/.tmp/stack-extract-results/`, running the repository's own npm scripts inside that worktree, `stack-plan needs` as step 2 gives it, writing the restack brief in the brief mode, and, in the modes that name them, `stack-plan mark`, `stack-plan preview -n`, `stack-plan extract --apply`, and writing or deleting `stack-extract.md` notes as step 4 gives it. `generate-branchcommands.sh` is the user's to run, never yours. Without `checks`, open no worktree and run no npm scripts. Run `stack-plan` as `node /home/torgst/scripts/stack-plan.mts <command>`. Never push, and never create a pull request.
+**The user typing `/stack-extract` approves what this skill's scripts and the mode's `stack-plan` command do, and nothing else**: adding, cleaning, moving and removing one scratch worktree, linking the main checkout's `node_modules` into it, running `dotnet restore --locked-mode` in it through `worktree.mts goto`, saving results under `.agent-context/.tmp/stack-extract-results/`, the dated reason `stack-plan extractable` keeps for each waiting branch it tests, running the repository's own npm scripts inside that worktree, `stack-plan needs` as step 2 gives it, writing the restack brief in the brief mode, and, in the modes that name them, `stack-plan mark`, `stack-plan preview -n`, `stack-plan extract --apply`, and writing or deleting `stack-extract.md` notes as step 4 gives it. `generate-branchcommands.sh` is the user's to run, never yours. Without `checks`, open no worktree and run no npm scripts. Run `stack-plan` as `node /home/torgst/scripts/stack-plan.mts <command>`. Never push, and never create a pull request.
 
 - Run each script as `node <this skill's base directory>/scripts/<script> <arguments>`, with the absolute path printed when this skill loaded.
 - **Never install dependencies yourself.** The one exception is the locked .NET restore that `worktree.mts goto` runs, and you never run `dotnet restore` directly. Where a `node_modules` lockfile differs from the main checkout's, results for that package may not match the commit: say so in the report, and do not install.
@@ -33,7 +33,7 @@ Find out which branches in the stack can become `__` branches, the extract sourc
 
 | Script | Does |
 | --- | --- |
-| `candidates.mts <last-ready-branch>` | Runs `stack-plan extractable --json --upto <last-ready-branch>`, which tests only the branches up to the cut, saves the result as `candidates.json`, and saves each candidate's own change as `<branch>.diff`, with `/` turned into `-` |
+| `candidates.mts [<last-ready-branch>]` | Takes the top waiting branch as the cut where none is given. Runs `stack-plan extractable --json --upto <last-ready-branch>`, which tests only the branches up to the cut, saves the result as `candidates.json`, and saves each candidate's own change as `<branch>.diff`, with `/` turned into `-` |
 | `worktree.mts open` | Adds the worktree at `.agent-context/.tmp/stack-extract` and links every `node_modules` |
 | `worktree.mts goto <ref>` | Discards what the last checks left, sparing the `node_modules` links, and checks out the ref detached. Then runs `dotnet restore <solution> --locked-mode` for each tracked `.slnx` or `.sln`, where a `packages.lock.json` is tracked |
 | `worktree.mts close` | Removes the links, then the worktree |
@@ -41,7 +41,7 @@ Find out which branches in the stack can become `__` branches, the extract sourc
 
 ## 1. Find the candidates
 
-Run `candidates.mts <last-ready-branch>` from the repository, with the wip branch checked out. It prints one block per candidate: the branch, its own change as a `<start>..<replay>` range, the path of the saved diff, and the diff's stat. A chain's members follow each other in the order they would be extracted as one stack, and each member's range starts at the replay commit of the member below it. `candidates.json` also gives what each member needs, and under `declared` which of those `stack-plan needs` recorded. A chain may open with `__` branches, each printed as a `---` line and flagged `marked` in `candidates.json`. They are not candidates: the last of them is the base the chain's first candidate stacks on.
+Run `candidates.mts [<last-ready-branch>]` from the repository, with the wip branch checked out. It prints one block per candidate: the branch, its own change as a `<start>..<replay>` range, the path of the saved diff, and the diff's stat. A chain's members follow each other in the order they would be extracted as one stack, and each member's range starts at the replay commit of the member below it. `candidates.json` also gives what each member needs, and under `declared` which of those `stack-plan needs` recorded. A chain may open with `__` branches, each printed as a `---` line and flagged `marked` in `candidates.json`. They are not candidates: the last of them is the base the chain's first candidate stacks on.
 
 It prints a line marked `!` for a chain that conflicts when moved down, which is not a candidate, and a line marked `✗` for each branch that cannot leave. Carry both into the report as they are. A last `not ready` line names the branches above the cut, which the report leaves out. Say in one line how many candidates there are, then go on without waiting.
 
