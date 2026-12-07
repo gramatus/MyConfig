@@ -234,6 +234,19 @@ test('unmark deletes a copy holding the same commits, renames the branch back an
   assert.equal(savedOrder(repo), '__b a p1');
 });
 
+test('unmark flags the branch it moves back as waiting, since it lands where the waiting block sits', (t) => {
+  const repo = extractedPair(t);
+
+  const result = run(repo, 'unmark', '__a');
+
+  assert.match(output(result), /__a → a, waiting for extraction/);
+  assert.equal(
+    repo.git('config', '--get', 'branch.a.stackWaiting').trim(),
+    'true',
+  );
+  assert.doesNotMatch(output(result), /waiting branches are not one block/);
+});
+
 test('unmark -n shows the deletion and the rename and changes nothing', (t) => {
   const repo = extractedPair(t);
   const copyTip = tip(repo, 'a');

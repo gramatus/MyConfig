@@ -4342,7 +4342,9 @@ const unmarkBranches = (names: string[]) => {
     );
   }
   for (const [name, plain] of nameOf)
-    console.log(`${cyan(name)} → ${cyan(plain)}`);
+    console.log(
+      `${cyan(name)} → ${cyan(plain)}${moves(name) ? ', waiting for extraction' : ''}`,
+    );
   if (notesToMove.length)
     console.log(
       `placed in them: ${countOf(notesToMove.length, 'commit')}, whose notes follow the rename`,
@@ -4370,6 +4372,9 @@ const unmarkBranches = (names: string[]) => {
   }
   for (const [name, upstream] of handsBack)
     if (upstream) git('branch', `--set-upstream-to=${upstream}`, renamed(name));
+  // A moved branch lands at the bottom of the main stack, where the waiting block sits.
+  for (const name of branches.filter(moves))
+    git('config', waitingKey(renamed(name)), 'true');
   for (const commit of notesToMove)
     git(
       'notes',

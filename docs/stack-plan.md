@@ -169,7 +169,7 @@ Three lines above a branch's `update-ref` say what it waits for:
 - `# blocked: <reason> (as of <date>)` is why `extractable` last found the branch could not leave. It writes the reason as `branch.<name>.stackBlocked` for each waiting branch it tests, and clears it from each one that can leave. A branch above `--upto` keeps whatever it had. `save` ignores the line, and forgets the reason when it clears the branch's waiting flag.
 - `# needs: <branches>` lists the needs declared with `stack-plan needs`, on any branch. `save` ignores it.
 
-`save` refuses the waiting marker below the untagged marker or the unfinished marker, or listed twice, and a `wait` line with no `update-ref` below it. `mark` forgets the flag, the note and the reason, which `git branch -m` would otherwise carry to the `__` name. Export warns when the flagged branches are not one block above the PR branches and the `__` block, because the next `save` flags every branch between that block and the marker.
+`save` refuses the waiting marker below the untagged marker or the unfinished marker, or listed twice, and a `wait` line with no `update-ref` below it. `mark` forgets the flag, the note and the reason, which `git branch -m` would otherwise carry to the `__` name. `unmark` flags each branch it moves back as waiting, because it lands at the bottom of the main stack, where the block sits. Export warns when the flagged branches are not one block above the PR branches and the `__` block, because the next `save` flags every branch between that block and the marker.
 
 #### Getting back in sync
 
