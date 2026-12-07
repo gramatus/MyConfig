@@ -5711,8 +5711,9 @@ const verifyRebase = () => {
   // sync and a drop checked each cut branch whole, since a squash merge holds no single commit of it.
   const onSyncCutBranch = (sha: string) =>
     cutBranches.some((branch) => isAncestor(sha, branch));
+  const dropped = entries.filter((entry) => entry.kind === '<');
   if (baseMoved) {
-    for (const entry of entries.filter((candidate) => candidate.kind === '<')) {
+    for (const entry of dropped) {
       // With runs, no cut branch's commit reaches range-diff, so a commit an ancestor of one sat below it and was kept.
       if (!runs.length && onSyncCutBranch(entry.oldSha)) {
         entry.kind = 'landed';
@@ -5726,6 +5727,13 @@ const verifyRebase = () => {
       if (merged.ok && merged.tree === treeOf(holdsDroppedChanges))
         entry.kind = 'landed';
     }
+    markRunsHeldBelow(dropped, entries, [
+      [oldFrom, newFrom],
+      ...runs.map(({ oldStart, newFrom: runFrom }): [string, string] => [
+        oldStart,
+        runFrom,
+      ]),
+    ]);
   }
   if (syncOrigin) {
     for (const entry of entries.filter((candidate) => candidate.kind === '>')) {
@@ -5836,7 +5844,7 @@ const verifyRebase = () => {
   const landedEntries = entries.filter((entry) => entry.kind === 'landed');
   if (landedEntries.length) {
     console.log(
-      `\nDropped because the new base or origin already holds the change, so nothing is lost:`,
+      `\nDropped because the new base, origin or the rewritten commits below already hold the change, so nothing is lost:`,
     );
     for (const entry of landedEntries) console.log(entry.lines[0]);
   }
@@ -6079,6 +6087,45 @@ const tidyAfterRebase = (wip: string, cutBranches: string[]) => {
   good(
     `${landed.length} notes ${dryRun ? 'would be removed' : 'removed'} from commits now in their branch`,
   );
+};
+
+const UNPAIRED = /^-+$/;
+
+// A run of dropped commits can conflict with the base one by one, as when a fix below them never landed, yet be held whole below.
+const markRunsHeldBelow = (
+  dropped: Entry[],
+  entries: Entry[],
+  starts: [string, string][],
+) => {
+  const full = (ref: string) => gitQuiet('rev-parse', ref).trim();
+  const rewritten = new Map(
+    [
+      ...starts,
+      ...entries
+        .filter(
+          ({ oldSha, newSha }) =>
+            !UNPAIRED.test(oldSha) && !UNPAIRED.test(newSha),
+        )
+        .map(({ oldSha, newSha }): [string, string] => [oldSha, newSha]),
+    ].map(([from, to]) => [full(from), full(to)]),
+  );
+  const commits = dropped.map((entry) => ({
+    entry,
+    sha: full(entry.oldSha),
+    parent: full(`${entry.oldSha}^`),
+  }));
+  const childOf = new Map(commits.map((commit) => [commit.parent, commit]));
+  const shas = new Set(commits.map(({ sha }) => sha));
+  for (const first of commits.filter(({ parent }) => !shas.has(parent))) {
+    const run = [first];
+    for (let next = childOf.get(first.sha); next; next = childOf.get(next.sha))
+      run.push(next);
+    const onto = rewritten.get(first.parent);
+    if (!onto || run.every(({ entry }) => entry.kind === 'landed')) continue;
+    const merged = mergeTree(first.parent, onto, run[run.length - 1].sha);
+    if (merged.ok && merged.tree === treeOf(onto))
+      for (const { entry } of run) entry.kind = 'landed';
+  }
 };
 
 type Entry = {

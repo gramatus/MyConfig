@@ -3,6 +3,7 @@ import { test, type TestContext } from 'node:test';
 
 import {
   buildStack,
+  landOnMain,
   makeRepo,
   type Repo,
   type Run,
@@ -155,6 +156,53 @@ test('verify reports a rebase by hand onto a moved main that lost part of a chan
     output(run),
     /differs on \w+, and these files end differently:\n\s+second\.txt/,
   );
+});
+
+test('verify counts commits main merged without the fix below them as already in the base, though each conflicts with main alone', (t) => {
+  const repo = makeRepo(t);
+  // The fix rewrites the four lines right above line 5, which the two commits main merged rewrite.
+  const lines = (fixed: boolean, five: string) =>
+    Array.from({ length: 9 }, (_, i) =>
+      i === 4 ? five : i >= 1 && i <= 3 && fixed ? `fixed ${i}` : `line ${i}`,
+    ).join('\n') + '\n';
+  repo.commit('add lines', { 'lines.txt': lines(false, 'line 4') });
+  buildStack(repo, [
+    {
+      branch: 'p1',
+      subject: 'fix lines',
+      files: { 'lines.txt': lines(true, 'line 4') },
+    },
+  ]);
+  repo.commit('rewrite five', { 'lines.txt': lines(true, 'A') });
+  repo.commit('correct five', { 'lines.txt': lines(true, 'B') });
+  const prepare = repo.stackPlan('prepare');
+  assert.equal(prepare.status, 0, output(prepare));
+  const notes = tip(repo, 'wip~2');
+  landOnMain(repo, 'five (#1)', { 'lines.txt': lines(false, 'B') });
+  repo.git('reset', '-q', '--hard', 'main');
+  repo.commit('fix lines', { 'lines.txt': lines(true, 'B') });
+  repo.git('cherry-pick', notes);
+
+  const run = verified(repo);
+
+  assert.match(output(run), /0 dropped · 0 added · 2 already in the base/);
+  assert.match(
+    output(run),
+    /already hold the change, so nothing is lost:\n.*rewrite five\n.*correct five/,
+  );
+});
+
+test('verify still reports a commit dropped in a rebase onto a moved main when nothing below holds its change', (t) => {
+  const { repo } = twoWaiting(t);
+  rebaseOntoMovedMain(repo, { 'upstream.txt': 'upstream\n' });
+  const second = tip(repo, 'wip');
+  repo.git('reset', '-q', '--hard', 'HEAD~2');
+  repo.git('cherry-pick', second);
+
+  const run = verified(repo);
+
+  assert.match(output(run), /1 dropped · 0 added; read the entries above/);
+  assert.doesNotMatch(output(run), /already in the base/);
 });
 
 /** A note naming `p1` on `p1`'s own commit, as a finished move leaves it, and one on a commit still waiting on wip. */
