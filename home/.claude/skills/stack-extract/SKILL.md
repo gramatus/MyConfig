@@ -41,7 +41,7 @@ Find out which branches in the stack can become `__` branches, the extract sourc
 
 ## 1. Find the candidates
 
-Run `candidates.mts [<last-ready-branch>]` from the repository, with the wip branch checked out. It prints one block per candidate: the branch, its own change as a `<start>..<replay>` range, the path of the saved diff, and the diff's stat. A chain's members follow each other in the order they would be extracted as one stack, and each member's range starts at the replay commit of the member below it. `candidates.json` also gives what each member needs, and under `declared` which of those `stack-plan needs` recorded. A chain may open with `__` branches, each printed as a `---` line and flagged `marked` in `candidates.json`. They are not candidates: the last of them is the base the chain's first candidate stacks on.
+Run `candidates.mts [<last-ready-branch>]` from the repository, with the wip branch checked out. It prints one block per candidate: the branch, its own change as a `<start>..<replay>` range, the path of the saved diff, and the diff's stat. A chain's members follow each other in the order they would be extracted as one stack, and each member's range starts at the replay commit of the copy it would sit on: the top of the line above its nearest need. `candidates.json` also gives what each member needs, and under `declared` which of those `stack-plan needs` recorded. A chain may open with `__` branches, each printed as a `---` line and flagged `marked` in `candidates.json`. They are not candidates: the last of them is the base the chain's first candidate stacks on.
 
 It prints a line marked `!` for a chain that conflicts when moved down, which is not a candidate, and a line marked `✗` for each branch that cannot leave. Carry both into the report as they are. A last `not ready` line names the branches above the cut, which the report leaves out. Say in one line how many candidates there are, then go on without waiting.
 
@@ -74,7 +74,7 @@ Sort each build dependency by where it points, because that decides what the rep
 | A member above it in its own chain | A finding that heals once the chain merges. It holds nothing back |
 | A branch above the cut | A finding. The document is ahead of the code until that branch merges, and it holds nothing back |
 | A member of another chain, below it in the stack | **The candidate joins that chain.** Run `stack-plan needs <candidate> <member>`, then run step 1 again, so the chains, ranges and checks all come from the joined chain. Each change stays the same text, so this step's findings still hold |
-| A `__` branch | **The candidate stacks on it.** Run `stack-plan needs <candidate> <__branch>`, then run step 1 again. The chain then opens with the whole `__` chain that branch sits in, and the candidate's pull request goes on the extracted copy of that chain's top member |
+| A `__` branch | **The candidate stacks on it.** Run `stack-plan needs <candidate> <__branch>`, then run step 1 again. The chain then opens with the whole `__` chain that branch sits in, and the candidate's pull request goes on the top of the line of copies above that branch |
 | A branch with a PR | **The candidate can stack on it once it is marked.** Give `stack-plan mark` with that branch and every PR branch below it under answer 2, as what the candidate waits for. Once the user has run it, step 1 again finds the candidate on the `__` branch. A `✗` line whose reason ends in such a `mark` line is the same case, found by the text |
 | A member of another chain, above it in the stack | **Hold the candidate back**, with every member above it in its chain. A pull request has one base, and the needed branch would have to sit below it. It can leave once the other chain has merged |
 
@@ -106,7 +106,7 @@ Sort each build dependency by where it points, because that decides what the rep
 | `pass` | The script exits 0 |
 | `skipped` | A script after `--changed` at the base, or at a candidate that changes no file it would get, such as one that only deletes files or changes nothing under the script's directory |
 | `absent` | The script does not exist at that commit, so the check starts on a later branch. Not red |
-| `inherited` | Every error line also appears at the base or at the chain member below. Not this candidate's |
+| `inherited` | Every error line also appears at the base or at the member it would sit on. Not this candidate's |
 | `setup gap` | Every new error is in a file that imports a path git ignores or a package missing from the linked `node_modules`. A fresh worktree lacks those, so list it under "Not covered", never as red |
 | `fails` | An error of its own, and the line names the first one |
 

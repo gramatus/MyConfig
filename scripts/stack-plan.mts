@@ -2946,6 +2946,43 @@ const mergeGroups = (
   };
 };
 
+// The lower __ branch each existing copy sits on, or undefined for one on the base.
+const copiesSitOn = (sources: string[]) => {
+  const sitsOn = new Map<string, string | undefined>();
+  sources.forEach((source, i) => {
+    const copy = extractedNameOf(source);
+    if (!branchExists(copy)) return;
+    const below = sources.slice(0, i);
+    const { on } = extractedForkOf(copy, below.map(extractedNameOf));
+    sitsOn.set(
+      source,
+      below.find((lower) => extractedNameOf(lower) === on),
+    );
+  });
+  return sitsOn;
+};
+
+// Walks up from the nearest need to the top of its line of copies, since GitHub adds a stacked PR only at a stack's tip.
+const lineTipOf = (
+  branch: string,
+  group: string[],
+  sitsOn: Map<string, string | undefined>,
+): { tip?: string; fork?: string[] } => {
+  let tip = group.filter((member) => member !== branch).at(-1);
+  if (!tip) return {};
+  for (;;) {
+    const above = [...sitsOn]
+      .filter(([member, on]) => on === tip && member !== branch)
+      .map(([member]) => member);
+    if (above.length > 1) return { tip, fork: above };
+    if (!above.length) return { tip };
+    tip = above[0];
+  }
+};
+
+const forkReason = (branch: string, tip: string, fork: string[]) =>
+  `${fork.map(extractedNameOf).join(' and ')} both sit on ${extractedNameOf(tip)}; to pick the line: stack-plan needs ${branch} ${fork.join(' or ')}`;
+
 const copyCommit = (sha: string, tree: string, parent: string) => {
   const [name, email, date, message] = gitQuiet(
     'show',
@@ -3200,7 +3237,7 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
     if (blocker) blockerOf.set(source, blocker);
     else groups.push({ owner: source, group });
   }
-  const { chains, spanning } = mergeGroups(groups, branches);
+  const { spanning } = mergeGroups(groups, branches);
   for (const [source, reason] of spanning) blockerOf.set(source, reason);
   const merged = pullRequests('merged');
   const open = openPullRequests();
@@ -3228,13 +3265,31 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
     console.log(commitLine(replay.commit));
     for (const file of replay.files) console.log(`    ${file}`);
   };
-  // A branch in a chain goes on the copy of the one below it there, so each copy holds all it needs.
-  const targetOf = (source: string) => {
-    const chain = chains.find((members) => members.includes(source)) ?? [];
-    const chainedOn = chain[chain.indexOf(source) - 1];
-    const onto = chainedOn ? extractedNameOf(chainedOn) : base;
-    return { onto, start: chainedOn ? plannedTip.get(onto) : tipOf(base) };
+  const groupOf = new Map(groups.map(({ owner, group }) => [owner, group]));
+  const sitsOn = copiesSitOn(sources);
+  const sourceOfCopy = (copy: string | undefined) =>
+    sources.find((source) => extractedNameOf(source) === copy);
+  const targetOf = (
+    source: string,
+  ): { onto: string; on?: string; start?: string; problem?: string } => {
+    const { tip, fork } = lineTipOf(
+      source,
+      groupOf.get(source) ?? [source],
+      sitsOn,
+    );
+    if (!tip) return { onto: base, start: tipOf(base) };
+    const onto = extractedNameOf(tip);
+    if (fork) return { onto, problem: forkReason(source, tip, fork) };
+    if (branches.indexOf(tip) > branches.indexOf(source))
+      return {
+        onto,
+        problem: `goes on ${onto}, whose source sits above it; move ${source} above ${tip}`,
+      };
+    return { onto, on: tip, start: plannedTip.get(onto) };
   };
+  const targetProblem = (target: ReturnType<typeof targetOf>) =>
+    target.problem ??
+    `goes on ${target.onto}, which could not be made; see above`;
 
   subheading('Branches');
   sources.forEach((source, i) => {
@@ -3307,6 +3362,7 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
           return;
         }
         ({ fork, on } = chained);
+        sitsOn.set(source, sourceOfCopy(on));
         ({ missing, extraCount, extra, sameAs } = compareWithExtracted(
           commits,
           extracted,
@@ -3377,14 +3433,14 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
           bad(`${label}  sits on ${sitsOn}, but ${blocker}`);
           return;
         }
-        ({ onto: rebuildOn, start } = targetOf(source));
-        if (!start) {
+        const target = targetOf(source);
+        if (target.problem || !target.start) {
           findings++;
-          bad(
-            `${label}  goes on ${rebuildOn}, which could not be made; see above`,
-          );
+          bad(`${label}  ${targetProblem(target)}`);
           return;
         }
+        ({ onto: rebuildOn, start } = target);
+        sitsOn.set(source, target.on);
       }
       const rebuildStart = rebuildOn ? start : replaces ? fork : undefined;
       // The source's versions already sit on the moved lower copy's commits, where the copy's own may conflict.
@@ -3467,6 +3523,7 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
       );
       moves.push({ extracted, tip: tipOf(source), oldTip: '' });
       plannedTip.set(extracted, tipOf(source));
+      sitsOn.set(source, belowCopy ? below : undefined);
       backAtTip.push(extracted);
       return;
     }
@@ -3476,10 +3533,11 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
       bad(`${label}  ${blocker}`);
       return;
     }
-    const { onto, start } = targetOf(source);
-    if (!start) {
+    const target = targetOf(source);
+    const { onto, start } = target;
+    if (target.problem || !start) {
       findings++;
-      bad(`${label}  goes on ${onto}, which could not be made; see above`);
+      bad(`${label}  ${targetProblem(target)}`);
       return;
     }
     const replay = replayOnto(commits, start);
@@ -3487,6 +3545,7 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
     good(`${label}  new on ${onto}`);
     moves.push({ extracted, tip: replay.tip, oldTip: '' });
     plannedTip.set(extracted, replay.tip);
+    sitsOn.set(source, target.on);
   });
 
   subheading('Conclusion');
@@ -3963,19 +4022,7 @@ const extractableBranches = () => {
   for (const branch of tested.filter((name) => !own.get(name)?.length))
     blockerOf.set(branch, 'no commits of its own');
   const baseSha = tipOf(base);
-  // The commit each member's replay onto the base ends at, for checking that it builds there.
-  const replayTipsOf = (chain: string[]) => {
-    const commits = commitsOf(chain);
-    const replay = simulateRebase(replaysOf(commits), baseSha, wip);
-    const tips = new Map<string, string>();
-    if (replay.conflicts.length) return tips;
-    for (const branch of chain) {
-      const last = own.get(branch)?.at(-1);
-      if (last) tips.set(branch, replay.tipAfterPick[commits.indexOf(last)]);
-    }
-    return tips;
-  };
-  // The __ chains as extract works them out, so a candidate that joins one goes on its top, as extract puts it.
+  // The __ chains as extract works them out, so a candidate that joins one goes where extract would put it.
   const extractGroups = branches
     .filter((name) => isExtractSource(name) && own.get(name)?.length)
     .map((name) => ({
@@ -3993,22 +4040,61 @@ const extractableBranches = () => {
   );
   for (const [branch, reason] of spanning)
     if (movable(branch)) blockerOf.set(branch, reason);
+  // Each member goes on the top of the line of copies above its nearest need, as extract puts it.
+  const groupOf = new Map([
+    ...extractGroups.map(({ owner, group }) => [owner, group] as const),
+    ...needsOf,
+  ]);
+  const sitsOn = copiesSitOn(branches.filter(isExtractSource));
+  const unplaced = new Map<string, string>();
+  for (const branch of chains.flat()) {
+    if (sitsOn.has(branch)) continue;
+    const group = groupOf.get(branch) ?? [branch];
+    const stuck = group.find((member) => unplaced.has(member));
+    if (stuck) {
+      unplaced.set(branch, `needs ${stuck}, which has no line to go on`);
+      continue;
+    }
+    const { tip, fork } = lineTipOf(branch, group, sitsOn);
+    if (tip && fork) unplaced.set(branch, forkReason(branch, tip, fork));
+    else sitsOn.set(branch, tip);
+  }
+  for (const [branch, reason] of unplaced)
+    if (movable(branch)) blockerOf.set(branch, reason);
+  const lineOf = (branch: string): string[] => {
+    const below = sitsOn.get(branch);
+    return below ? [...lineOf(below), branch] : [branch];
+  };
+  // Where a member's replay onto the base starts and ends, for checking that it builds there.
+  const replayOf = (branch: string) => {
+    const line = lineOf(branch);
+    const commits = commitsOf(line);
+    const replay = simulateRebase(replaysOf(commits), baseSha, wip);
+    if (replay.conflicts.length) return { start: null, replay: null };
+    const tipAfter = (member: string) => {
+      const last = own.get(member)?.at(-1);
+      return last ? replay.tipAfterPick[commits.indexOf(last)] : null;
+    };
+    const below = line.at(-2);
+    return {
+      start: below ? tipAfter(below) : baseSha,
+      replay: tipAfter(branch),
+    };
+  };
   const chainReports = chains
+    .map((chain) => chain.filter((name) => !unplaced.has(name)))
     .filter((chain) => chain.some(movable))
-    .map((chain) => {
-      const tips = replayTipsOf(chain);
-      return {
-        moveConflict: moveConflict(chain) ?? null,
-        members: chain.map((name, at) => ({
-          name,
-          marked: isExtractSource(name),
-          needs: directNeedsOf.get(name) ?? [],
-          declared: declaredOf.get(name) ?? [],
-          start: tips.size ? (tips.get(chain[at - 1]) ?? baseSha) : null,
-          replay: tips.get(name) ?? null,
-        })),
-      };
-    });
+    .map((chain) => ({
+      moveConflict: moveConflict(chain) ?? null,
+      members: chain.map((name) => ({
+        name,
+        marked: isExtractSource(name),
+        needs: directNeedsOf.get(name) ?? [],
+        declared: declaredOf.get(name) ?? [],
+        on: sitsOn.get(name) ?? null,
+        ...replayOf(name),
+      })),
+    }));
   const extractable = new Set(
     chainReports
       .filter((report) => !report.moveConflict)

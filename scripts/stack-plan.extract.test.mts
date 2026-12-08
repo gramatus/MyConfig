@@ -98,6 +98,47 @@ test('extract stacks a branch on the copy of a branch it is declared to need, ev
   assert.equal(parentOf(repo, 'upper'), tip(repo, 'lower'));
 });
 
+/** Copies b on a and d on b form one line, and the side copy c sits on a, as a plain PR off the middle would. */
+const sideCopyStack = (t: TestContext, top: string, needs: string) => {
+  const repo = makeRepo(t);
+  buildStack(
+    repo,
+    ['__a', '__b', '__d', '__c', top].map((branch) => ({
+      branch,
+      subject: `add ${branch}`,
+      files: { [`${branch}.txt`]: `${branch}\n` },
+    })),
+  );
+  for (const copy of ['a', 'b', 'd']) repo.git('branch', copy, `__${copy}`);
+  repo.git('checkout', '-q', '-b', 'c', 'a');
+  repo.git('cherry-pick', '__c');
+  repo.git('checkout', '-q', 'wip');
+  const declared = repo.stackPlan('needs', top, needs, '-b', 'main');
+  assert.equal(declared.status, 0, output(declared));
+  return repo;
+};
+
+test('extract puts a new copy on the top of the line above its need, not on the side copy below it in the stack, since a PR stack grows only at its tip', (t) => {
+  const repo = sideCopyStack(t, '__e', '__b');
+
+  applied(repo);
+
+  assert.equal(parentOf(repo, 'e'), tip(repo, 'd'));
+});
+
+test('extract refuses a new copy whose need has two lines of copies above it, and names the needs line that picks one', (t) => {
+  const repo = sideCopyStack(t, '__f', '__a');
+
+  const run = repo.stackPlan('extract', '--apply', '-b', 'main');
+
+  assert.equal(run.status, 1, output(run));
+  assert.match(
+    output(run),
+    /__f → f {2}b and c both sit on a; to pick the line: stack-plan needs __f __b or __c/,
+  );
+  assert.throws(() => repo.git('rev-parse', '--verify', 'refs/heads/f'));
+});
+
 test("extract moves a copy forward with the source's new commits, so its PR needs no force push", (t) => {
   const repo = standaloneStack(t);
   applied(repo);

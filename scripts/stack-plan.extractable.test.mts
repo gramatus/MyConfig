@@ -15,7 +15,12 @@ const tip = (repo: Repo, ref: string) => repo.git('rev-parse', ref).trim();
 type Report = {
   chains: {
     moveConflict: string | null;
-    members: { name: string; needs: string[]; replay: string | null }[];
+    members: {
+      name: string;
+      needs: string[];
+      start: string | null;
+      replay: string | null;
+    }[];
   }[];
   blocked: { name: string; reason: string }[];
   untested: string[];
@@ -278,6 +283,32 @@ test('extractable chains a branch onto __ branches whose copies sit in one stack
 
   assert.deepEqual(result.blocked, []);
   assert.deepEqual(chainNames(result), [['__a', '__b', 'p1']]);
+});
+
+test('extractable starts a branch on the top of the line above its need, as extract would put it, not on the side copy below it in the stack', (t) => {
+  const repo = makeRepo(t);
+  buildStack(
+    repo,
+    ['__a', '__b', '__d', '__c', 'p1'].map((branch) => ({
+      branch,
+      subject: `add ${branch}`,
+      files: { [`${branch}.txt`]: `${branch}\n` },
+    })),
+  );
+  // Copies b on a and d on b form one line, and c sits on a, as a plain PR off the middle would.
+  for (const copy of ['a', 'b', 'd']) repo.git('branch', copy, `__${copy}`);
+  repo.git('checkout', '-q', '-b', 'c', 'a');
+  repo.git('cherry-pick', '__c');
+  repo.git('checkout', '-q', 'wip');
+  assert.equal(repo.stackPlan('needs', 'p1', '__b', '-b', 'main').status, 0);
+
+  const member = report(repo)
+    .chains.flatMap((chain) => chain.members)
+    .find((candidate) => candidate.name === 'p1')!;
+
+  const startFiles = repo.git('ls-tree', '--name-only', member.start!);
+  assert.match(startFiles, /^__d\.txt$/m);
+  assert.doesNotMatch(startFiles, /^__c\.txt$/m);
 });
 
 test('extractable counts a __ branch as already marked, and chains a branch that needs it onto it', (t) => {

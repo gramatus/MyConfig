@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 type Member = {
   name: string;
   marked: boolean;
+  on: string | null;
   start: string | null;
   replay: string | null;
 };
@@ -237,18 +238,20 @@ const checkedRefs: CheckedRef[] = [
     .filter((chain) => !chain.moveConflict)
     .flatMap(({ members }) =>
       // A __ member is checked so its errors count as inherited, and labelled so it is not read as a candidate.
-      members.flatMap(({ start, replay }, at) =>
-        replay && start
+      members.flatMap((member) => {
+        const { on, start, replay } = member;
+        const below = members.find(({ name }) => name === on);
+        return replay && start
           ? [
               {
-                name: labelOf(members[at]),
+                name: labelOf(member),
                 ref: replay,
                 start,
-                below: at ? labelOf(members[at - 1]) : BASELINE_NAME,
+                below: below ? labelOf(below) : BASELINE_NAME,
               },
             ]
-          : [],
-      ),
+          : [];
+      }),
     ),
 ];
 
