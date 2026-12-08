@@ -689,6 +689,25 @@ test('extract rebuilds on main a copy left on a squash-merged branch whose lines
   assert.equal(repo.git('show', 'a:g.txt'), 'three\n');
 });
 
+test('extract rebuilds a copy on main onto the copy of a lower __ branch its source has since come to need', (t) => {
+  const repo = standaloneStack(t);
+  applied(repo);
+  repo.git('checkout', '-q', '-B', 'wip', 'main');
+  repo.commit('add shared', { 'shared.txt': 'one\n' });
+  repo.git('branch', '__fix');
+  repo.commit('add a', { 'a.txt': 'a\n' });
+  repo.commit('edit shared', { 'shared.txt': 'two\n' });
+  repo.git('branch', '-f', '__a');
+  repo.commit('wip notes', { 'notes.txt': 'notes\n' });
+
+  const run = applied(repo);
+
+  assert.match(output(run), /__fix → fix {2}new on main/);
+  assert.match(output(run), /__a → a {2}rebuilt on fix, which __a now needs/);
+  assert.equal(tip(repo, 'a~2'), tip(repo, 'fix'));
+  assert.equal(repo.git('show', 'a:shared.txt'), 'two\n');
+});
+
 test('extract --from-copy refuses when the branch above would conflict with the copy commit it takes, names -f, and rewrites nothing', (t) => {
   const repo = makeRepo(t);
   buildStack(repo, [

@@ -3426,8 +3426,11 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
       if (landedOnly && !landedTip && !movedOn) return;
       const onOldBase =
         rebaseCopies && on === undefined && !landedTip && fork !== tipOf(base);
+      // A copy on the base whose source has since come to need a lower copy goes where a new copy would.
+      const needsLower =
+        on === undefined && !landedTip && targetOf(source).onto !== base;
       const replaces = sourceVersionOf.size > 0 || superseded.size > 0;
-      const rebuildsOnBase = landedTip !== undefined || onOldBase;
+      const rebuildsOnBase = landedTip !== undefined || onOldBase || needsLower;
       if (!missing.length && !rebuildsOnBase && !movedOn && !replaces) {
         good(`${label}  up to date`);
         return;
@@ -3438,7 +3441,11 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
         const blocker = blockerOf.get(source);
         if (blocker) {
           findings++;
-          const sitsOn = landedTip ? 'landed commits' : `an older ${base}`;
+          const sitsOn = landedTip
+            ? 'landed commits'
+            : needsLower
+              ? base
+              : `an older ${base}`;
           bad(`${label}  sits on ${sitsOn}, but ${blocker}`);
           return;
         }
@@ -3453,9 +3460,10 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
       }
       const rebuildStart = rebuildOn ? start : replaces ? fork : undefined;
       // The source's versions already sit on the moved lower copy's commits, where the copy's own may conflict.
-      const versionOf = movedOn
-        ? new Map([...sameAs, ...sourceVersionOf])
-        : sourceVersionOf;
+      const versionOf =
+        movedOn || needsLower
+          ? new Map([...sameAs, ...sourceVersionOf])
+          : sourceVersionOf;
       const replay = rebuildStart
         ? replayOnto(
             [
@@ -3488,7 +3496,11 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
         : '';
       if (rebuildStart) {
         const where = rebuildOn ? ` on ${rebuildOn}` : '';
-        const off = landedTip ? ', off landed commits' : '';
+        const off = landedTip
+          ? ', off landed commits'
+          : needsLower
+            ? `, which ${source} now needs`
+            : '';
         const replaced = sourceVersionOf.size
           ? `, ${countOf(sourceVersionOf.size, 'commit')} replaced by ${source}'s version`
           : '';
