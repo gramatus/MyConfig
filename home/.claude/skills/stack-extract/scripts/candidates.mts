@@ -11,6 +11,7 @@ type Member = {
   name: string;
   marked: boolean;
   needs: string[];
+  on: string | null;
   start: string | null;
   replay: string | null;
 };
@@ -114,6 +115,15 @@ writeFileSync(
   JSON.stringify(report, null, 2),
 );
 
+const onOf = new Map(
+  report.chains.flatMap(({ members }) =>
+    members.map((member) => [member.name, member.on] as const),
+  ),
+);
+const lineOf = (name: string): string[] => {
+  const below = onOf.get(name);
+  return below ? [...lineOf(below), name] : [name];
+};
 for (const { moveConflict, members } of report.chains) {
   const names = members.map((member) => member.name).join(' → ');
   if (moveConflict) {
@@ -126,7 +136,9 @@ for (const { moveConflict, members } of report.chains) {
       continue;
     }
     if (!start || !replay) {
-      console.log(`! ${name}: its chain conflicts on ${report.base} as one`);
+      console.log(
+        `! ${name}: its line of copies, ${lineOf(name).join(' → ')}, conflicts on ${report.base}`,
+      );
       continue;
     }
     const diffPath = join(resultsPath, `${fileNameOf(name)}.diff`);
