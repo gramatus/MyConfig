@@ -668,6 +668,27 @@ test("extract rebuilds on main a copy left on a squash-merged branch whose own c
   assert.equal(repo.git('show', 'a:f.txt'), sourceVersion);
 });
 
+test('extract rebuilds on main a copy left on a squash-merged branch whose lines main has since edited again', (t) => {
+  const repo = makeRepo(t);
+  repo.commit('initial', { 'g.txt': 'one\n' });
+  repo.git('checkout', '-q', '-b', 'a');
+  repo.commit('lower', { 'g.txt': 'two\n' });
+  repo.commit('add a', { 'a.txt': 'a\n' });
+  repo.git('checkout', '-q', 'main');
+  repo.commit('lower (#1)', { 'g.txt': 'two\n' });
+  repo.commit('rewrite g (#2)', { 'g.txt': 'three\n' });
+  repo.git('checkout', '-q', '-b', 'wip');
+  repo.commit('add a', { 'a.txt': 'a\n' });
+  repo.git('branch', '__a');
+  repo.commit('wip notes', { 'notes.txt': 'notes\n' });
+
+  const run = applied(repo);
+
+  assert.match(output(run), /__a → a {2}rebuilt on main, off landed commits/);
+  assert.equal(parentOf(repo, 'a'), tip(repo, 'main'));
+  assert.equal(repo.git('show', 'a:g.txt'), 'three\n');
+});
+
 test('extract --from-copy refuses when the branch above would conflict with the copy commit it takes, names -f, and rewrites nothing', (t) => {
   const repo = makeRepo(t);
   buildStack(repo, [

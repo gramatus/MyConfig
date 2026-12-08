@@ -2742,9 +2742,18 @@ const landedForkOf = (
   while (start > 0 && isOwn(line[start - 1].sha)) start--;
   if (start === 0 || start === line.length) return undefined;
   const landedTip = line[start - 1].sha;
-  const merged = mergeTree(fork, base, landedTip);
-  return merged.ok && merged.tree === treeOf(base) ? landedTip : undefined;
+  return landedInBase(fork, landedTip) ? landedTip : undefined;
 };
+
+// True where some base commit since fork holds fork..tip, so a later base commit that edits the same lines again does not hide the landing.
+const landedInBase = (fork: string, tip: string) =>
+  gitQuiet('rev-list', '--first-parent', `${fork}..${base}`)
+    .split('\n')
+    .filter(Boolean)
+    .some((at) => {
+      const merged = mergeTree(fork, at, tip);
+      return merged.ok && merged.tree === treeOf(at);
+    });
 
 // Where a copy's own commits start when the lower copy it sat on is deleted: past the run matching that copy's source.
 const chainForkOf = (
