@@ -2976,21 +2976,44 @@ const lineTipOf = (
   branch: string,
   group: string[],
   sitsOn: Map<string, string | undefined>,
-): { tip?: string; fork?: string[] } => {
-  let tip = group.filter((member) => member !== branch).at(-1);
+): { tip?: string; fork?: string[]; apart?: string[] } => {
+  const needs = group.filter((member) => member !== branch);
+  let tip = needs.at(-1);
   if (!tip) return {};
   for (;;) {
     const above = [...sitsOn]
       .filter(([member, on]) => on === tip && member !== branch)
       .map(([member]) => member);
     if (above.length > 1) return { tip, fork: above };
-    if (!above.length) return { tip };
-    tip = above[0];
+    if (above.length) {
+      tip = above[0];
+      continue;
+    }
+    const line: string[] = [];
+    for (let at: string | undefined = tip; at; at = sitsOn.get(at))
+      line.push(at);
+    const apart = needs.filter((need) => !line.includes(need));
+    return apart.length ? { tip, apart } : { tip };
   }
 };
 
 const forkReason = (branch: string, tip: string, fork: string[]) =>
   `${fork.map(extractedNameOf).join(' and ')} both sit on ${extractedNameOf(tip)}; to pick the line: stack-plan needs ${branch} ${fork.join(' or ')}`;
+
+// Declaring the higher of the line's bottom and the highest need left out to need the other puts both on one line.
+const apartReason = (
+  tip: string,
+  apart: string[],
+  sitsOn: Map<string, string | undefined>,
+  branches: string[],
+) => {
+  let bottom = tip;
+  while (sitsOn.get(bottom)) bottom = sitsOn.get(bottom)!;
+  const [lower, higher] = [bottom, apart.at(-1)!].sort(
+    (a, b) => branches.indexOf(a) - branches.indexOf(b),
+  );
+  return `needs ${apart.join(', ')}, which the line of copies it would sit on leaves out; to join the lines: stack-plan needs ${higher} ${lower}`;
+};
 
 const copyCommit = (sha: string, tree: string, parent: string) => {
   const [name, email, date, message] = gitQuiet(
@@ -3281,7 +3304,7 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
   const targetOf = (
     source: string,
   ): { onto: string; on?: string; start?: string; problem?: string } => {
-    const { tip, fork } = lineTipOf(
+    const { tip, fork, apart } = lineTipOf(
       source,
       groupOf.get(source) ?? [source],
       sitsOn,
@@ -3289,6 +3312,8 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
     if (!tip) return { onto: base, start: tipOf(base) };
     const onto = extractedNameOf(tip);
     if (fork) return { onto, problem: forkReason(source, tip, fork) };
+    if (apart)
+      return { onto, problem: apartReason(tip, apart, sitsOn, branches) };
     if (branches.indexOf(tip) > branches.indexOf(source))
       return {
         onto,
@@ -4076,8 +4101,10 @@ const extractableBranches = () => {
       unplaced.set(branch, `needs ${stuck}, which has no line to go on`);
       continue;
     }
-    const { tip, fork } = lineTipOf(branch, group, sitsOn);
+    const { tip, fork, apart } = lineTipOf(branch, group, sitsOn);
     if (tip && fork) unplaced.set(branch, forkReason(branch, tip, fork));
+    else if (tip && apart)
+      unplaced.set(branch, apartReason(tip, apart, sitsOn, branches));
     else sitsOn.set(branch, tip);
   }
   for (const [branch, reason] of unplaced)

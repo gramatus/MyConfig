@@ -139,6 +139,29 @@ test('extract refuses a new copy whose need has two lines of copies above it, an
   assert.throws(() => repo.git('rev-parse', '--verify', 'refs/heads/f'));
 });
 
+test('extract refuses a new copy whose needs sit on separate lines of copies, and names the needs line that joins them', (t) => {
+  const repo = makeRepo(t);
+  buildStack(repo, [
+    { branch: '__a', subject: 'add a', files: { 'a.txt': 'a\n' } },
+    { branch: '__b', subject: 'add b', files: { 'b.txt': 'b\n' } },
+    {
+      branch: '__c',
+      subject: 'edit a and b',
+      files: { 'a.txt': 'a\nc\n', 'b.txt': 'b\nc\n' },
+    },
+  ]);
+  repo.git('branch', 'a', '__a');
+
+  const run = repo.stackPlan('extract', '--apply', '-b', 'main');
+
+  assert.equal(run.status, 1, output(run));
+  assert.match(
+    output(run),
+    /__c → c {2}needs __a, which the line of copies it would sit on leaves out; to join the lines: stack-plan needs __b __a/,
+  );
+  assert.throws(() => repo.git('rev-parse', '--verify', 'refs/heads/c'));
+});
+
 test("extract moves a copy forward with the source's new commits, so its PR needs no force push", (t) => {
   const repo = standaloneStack(t);
   applied(repo);

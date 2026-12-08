@@ -311,6 +311,50 @@ test('extractable starts a branch on the top of the line above its need, as extr
   assert.doesNotMatch(startFiles, /^__c\.txt$/m);
 });
 
+/** `__a` is extracted onto main, `p1` stands alone, and `p2` edits both their files. */
+const separateLinesStack = (t: TestContext) => {
+  const repo = makeRepo(t);
+  buildStack(repo, [
+    { branch: '__a', subject: 'add a', files: { 'a.txt': 'a\n' } },
+    { branch: 'p1', subject: 'add one', files: { 'one.txt': 'one\n' } },
+    {
+      branch: 'p2',
+      subject: 'edit a and one',
+      files: { 'a.txt': 'a\np2\n', 'one.txt': 'one\np2\n' },
+    },
+  ]);
+  repo.git('branch', 'a', '__a');
+  return repo;
+};
+
+test('extractable blocks a branch whose needs sit on separate lines of copies, and names the needs line that joins them', (t) => {
+  const repo = separateLinesStack(t);
+
+  const result = report(repo);
+
+  assert.deepEqual(result.blocked, [
+    {
+      name: 'p2',
+      reason:
+        'needs __a, which the line of copies it would sit on leaves out; to join the lines: stack-plan needs p1 __a',
+    },
+  ]);
+});
+
+test('extractable replays a branch on one line once the needs line it named joins the lines', (t) => {
+  const repo = separateLinesStack(t);
+  const needs = repo.stackPlan('needs', 'p1', '__a', '-b', 'main');
+  assert.equal(needs.status, 0, output(needs));
+
+  const result = report(repo);
+
+  const p2 = result.chains
+    .flatMap((chain) => chain.members)
+    .find((member) => member.name === 'p2')!;
+  assert.deepEqual(result.blocked, []);
+  assert.equal(repo.git('show', `${p2.replay}:a.txt`), 'a\np2\n');
+});
+
 test('extractable counts a __ branch as already marked, and chains a branch that needs it onto it', (t) => {
   const repo = makeRepo(t);
   buildStack(repo, [
