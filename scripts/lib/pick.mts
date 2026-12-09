@@ -73,25 +73,31 @@ export const pickAndOpen = async (
     throw new Error('Picking needs a terminal to type in.');
   }
 
+  let lastTerm: string | undefined;
+  let lastOpenedIndex: number | undefined;
   for (;;) {
     redraw?.();
     const escape = abortOnEscape();
     try {
-      const url = await search(
+      lastOpenedIndex = await search(
         {
           message: `${message} ${paint('gray', '(type to narrow, Enter to open, Esc to go back)')}`,
           pageSize,
           theme: PICKER_THEME,
-          source: (term) =>
-            itemsMatching(items, term).map((item) => ({
+          default: lastOpenedIndex,
+          initialValue: lastTerm,
+          source: (term) => {
+            lastTerm = term;
+            return itemsMatching(items, term).map((item) => ({
               name: item.label,
-              value: item.url,
+              value: items.indexOf(item),
               description: item.description,
-            })),
+            }));
+          },
         },
         { signal: escape.signal },
       );
-      await openInBrowser(url);
+      await openInBrowser(items[lastOpenedIndex].url);
     } catch (error) {
       if (isPromptAborted(error)) {
         return;
