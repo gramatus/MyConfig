@@ -412,6 +412,75 @@ test('extract rebuilds a copy without a commit the stack has split, with one hal
   assert.equal(repo.git('show', 'upper:upper.test.txt'), 'covers upper\n');
 });
 
+/** `a` holds `__a`'s two commits, and the second has since moved up to `tmp/plant` under a new subject. */
+const movedUpStack = (t: TestContext) => {
+  const repo = makeRepo(t);
+  repo.commit('initial', { 'README.md': 'readme\n' });
+  repo.git('checkout', '-q', '-b', 'wip');
+  repo.commit('add a', { 'a.txt': 'a\n' });
+  repo.commit('test(ci): plant a leak', { 'ci.txt': 'leak\n' });
+  repo.git('branch', '__a');
+  repo.commit('wip notes', { 'notes.txt': 'notes\n' });
+  applied(repo);
+  repo.git('checkout', '-q', '--detach', 'main');
+  repo.commit('add a', { 'a.txt': 'a\n' });
+  repo.git('branch', '-f', '__a', 'HEAD');
+  repo.commit('TMP: plant a leak', { 'ci.txt': 'leak\n' });
+  repo.git('branch', 'tmp/plant');
+  repo.commit('wip notes', { 'notes.txt': 'notes\n' });
+  repo.git('checkout', '-q', '-B', 'wip');
+  return repo;
+};
+
+test('extract names where a copy commit moved up the stack now sits, takes -f to drop it, and names no --from-copy', (t) => {
+  const repo = movedUpStack(t);
+  const copyTip = tip(repo, 'a');
+
+  const check = repo.stackPlan('extract', '--apply', '-b', 'main');
+
+  assert.equal(check.status, 1, output(check));
+  assert.match(
+    output(check),
+    /__a → a {2}rebuilt, 1 commit dropped as it now sits elsewhere in the stack; -f accepts that they leave a/,
+  );
+  assert.match(
+    output(check),
+    /test\(ci\): plant a leak → leaves a; it now sits in tmp\/plant/,
+  );
+  assert.doesNotMatch(output(check), /--from-copy/);
+  assert.equal(tip(repo, 'a'), copyTip);
+
+  applied(repo, '-f');
+
+  assert.equal(repo.git('log', '--format=%s', 'main..a').trim(), 'add a');
+});
+
+test('extract still names --from-copy for a copy commit the stack holds nowhere, though wip holds the source', (t) => {
+  const repo = movedUpStack(t);
+  repo.git('checkout', '-q', 'a');
+  repo.commit('address review', { 'review.txt': 'fix\n' });
+  repo.git('checkout', '-q', 'wip');
+
+  const run = repo.stackPlan('extract', '--apply', '-b', 'main');
+
+  assert.equal(run.status, 1, output(run));
+  assert.match(output(run), /stack-plan extract --from-copy __a/);
+});
+
+test('export names extract for a copy holding a commit moved up the stack, and says where it now sits', (t) => {
+  const repo = movedUpStack(t);
+
+  const run = repo.stackPlan('export', '-b', 'main');
+
+  assert.equal(run.status, 0, output(run));
+  const lines = readFileSync(planPath(repo), 'utf8').split('\n');
+  const mirror = lines[lines.indexOf('update-ref refs/heads/__a') - 1];
+  assert.match(
+    mirror,
+    /^# mirror: a · .*1 commit now in tmp\/plant, leaving a.* → stack-plan extract$/,
+  );
+});
+
 test('extract rebuilds a copy on its lower copy once that lower copy has moved forward', (t) => {
   const repo = chainedStack(t);
   applied(repo);

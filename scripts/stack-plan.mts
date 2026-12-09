@@ -2562,8 +2562,31 @@ const heldBySource = (shas: string[], source: string) =>
     );
   });
 
+/**
+ * Finds, per copy commit, the first of `tips` that holds it: the source, then the branches above it, then wip.
+ * @returns undefined where any commit is held by none, as for a review fix pushed to the copy.
+ */
+const holdersOf = (shas: string[], tips: string[]) => {
+  const holders = new Map<string, string>();
+  for (const sha of shas) {
+    // wip holds the whole stack, so a commit it lacks is rejected for one merge.
+    if (!heldBySource([sha], tips[tips.length - 1])) return undefined;
+    holders.set(sha, tips.find((tip) => heldBySource([sha], tip)) as string);
+  }
+  return holders;
+};
+
 const supersededLine = (sha: string, source: string) =>
   `  ${yellow(sha.slice(0, 10))} ${subjectOf(sha).subject} → dropped; ${source} holds it in other commits`;
+
+const movedOutLine = (sha: string, branch: string, extracted: string) =>
+  `  ${yellow(sha.slice(0, 10))} ${subjectOf(sha).subject} → leaves ${extracted}; it now sits in ${branch}`;
+
+/** Splits the holders into the commits the source holds and those that moved to another branch. */
+const splitHolders = (holders: Map<string, string>, source: string) => ({
+  superseded: new Set(holders.keys()),
+  movedTo: new Map([...holders].filter(([, holder]) => holder !== source)),
+});
 
 type OriginCommands = {
   gone: string;
@@ -3166,6 +3189,7 @@ const mirrorStatus = (
   pulls?: Map<string, PullRequest>,
   pushClears?: number[],
   sourcesAbove: string[] = [],
+  stackAbove: string[] = [],
 ) => {
   const extracted = extractedNameOf(source);
   if (!branchExists(extracted)) {
@@ -3213,9 +3237,16 @@ const mirrorStatus = (
   }
   const split = splitExtras(extra, missing, true);
   const { held, sourceVersionOf } = split;
-  const superseded = new Set(
-    !held && heldBySource(split.unpaired, holder) ? split.unpaired : [],
-  );
+  const holders =
+    !held && split.unpaired.length
+      ? holdersOf(split.unpaired, [
+          holder,
+          ...stackAbove.filter((branch) => branch !== holder),
+        ])
+      : undefined;
+  const { superseded, movedTo } = holders
+    ? splitHolders(holders, holder)
+    : { superseded: new Set<string>(), movedTo: new Map<string, string>() };
   const unpaired = superseded.size ? [] : split.unpaired;
   const pull = pulls?.get(extracted);
   const onOldCopy = on !== undefined && tipOf(on) !== fork;
@@ -3307,9 +3338,14 @@ const mirrorStatus = (
           `${countOf(extraCount - superseded.size, 'commit')} only on ${extracted}`,
         ]
       : []),
-    ...(superseded.size && extraCount
+    ...(superseded.size > movedTo.size && extraCount
       ? [
-          `${countOf(superseded.size, 'commit')} held by ${holder} in other commits`,
+          `${countOf(superseded.size - movedTo.size, 'commit')} held by ${holder} in other commits`,
+        ]
+      : []),
+    ...(movedTo.size && extraCount
+      ? [
+          `${countOf(movedTo.size, 'commit')} now in ${[...new Set(movedTo.values())].join(', ')}, leaving ${extracted}`,
         ]
       : []),
     ...originParts,
@@ -3485,12 +3521,28 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
       }
       let sourceVersionOf = new Map<string, Commit>();
       let superseded = new Set<string>();
+      let movedTo = new Map<string, string>();
+      const droppedLine = (sha: string) => {
+        const branch = movedTo.get(sha);
+        return branch
+          ? movedOutLine(sha, branch, extracted)
+          : supersededLine(sha, holder);
+      };
       if (extraCount) {
         const split = splitExtras(extra, missing, true);
         const { held } = split;
         sourceVersionOf = split.sourceVersionOf;
-        if (!held && heldBySource(split.unpaired, holder))
-          superseded = new Set(split.unpaired);
+        const holders =
+          !held && split.unpaired.length
+            ? holdersOf(split.unpaired, [
+                holder,
+                ...branches
+                  .slice(branches.indexOf(source) + 1)
+                  .filter((branch) => branch !== holder),
+                wip,
+              ])
+            : undefined;
+        if (holders) ({ superseded, movedTo } = splitHolders(holders, holder));
         const unpaired = superseded.size ? [] : split.unpaired;
         if (held || unpaired.length) {
           findings++;
@@ -3517,8 +3569,7 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
             console.log(
               `  ${yellow(copySha.slice(0, 10))} → ${commitLine(sourceVersion).trimStart()}`,
             );
-          for (const sha of superseded)
-            console.log(supersededLine(sha, holder));
+          for (const sha of superseded) console.log(droppedLine(sha));
           leftForExtract.push(extracted);
           return;
         }
@@ -3621,21 +3672,28 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
         const replaced = sourceVersionOf.size
           ? `, ${countOf(sourceVersionOf.size, 'commit')} replaced by ${source}'s version`
           : '';
-        const dropped = superseded.size
-          ? `, ${countOf(superseded.size, 'commit')} dropped as ${holder} holds ${superseded.size === 1 ? 'it' : 'them'} in other commits`
+        const split = superseded.size - movedTo.size;
+        const dropped = split
+          ? `, ${countOf(split, 'commit')} dropped as ${holder} holds ${split === 1 ? 'it' : 'them'} in other commits`
+          : '';
+        const leaving = movedTo.size
+          ? `, ${countOf(movedTo.size, 'commit')} dropped as ${movedTo.size === 1 ? 'it now sits' : 'they now sit'} elsewhere in the stack`
           : '';
         const remote = remoteOf(extracted);
         // Origin may already hold the same files, as when GitHub's Update branch made the same rebase.
         const pushed =
           remote !== undefined && treeOf(replay.tip) !== treeOf(remote);
-        good(
-          `${label}  rebuilt${where}${off}${replaced}${dropped}${added ? `, ${added}` : ''}${pushed ? '; needs a force push' : ''}`,
-        );
+        const summary = `${label}  rebuilt${where}${off}${replaced}${dropped}${leaving}${added ? `, ${added}` : ''}${pushed ? '; needs a force push' : ''}`;
+        // The copy loses work its PR showed, though the stack keeps it, so it takes -f like a finding.
+        if (movedTo.size) {
+          findings++;
+          attention(`${summary}; -f accepts that they leave ${extracted}`);
+        } else good(summary);
         for (const [copySha, sourceVersion] of sourceVersionOf)
           console.log(
             `  ${yellow(copySha.slice(0, 10))} → ${commitLine(sourceVersion).trimStart()}`,
           );
-        for (const sha of superseded) console.log(supersededLine(sha, holder));
+        for (const sha of superseded) console.log(droppedLine(sha));
         rebuilt.push(extracted);
         if (pushed) forcePushes.push(extracted);
       } else good(`${label}  ${added}`);
@@ -5034,6 +5092,12 @@ const exportPlan = () => {
           pulls,
           pushClears.get(extractedNameOf(branch)),
           sources.slice(sources.indexOf(branch) + 1),
+          [
+            ...(current.includes(branch)
+              ? current.slice(current.indexOf(branch) + 1)
+              : []),
+            wip,
+          ],
         )
       : originStatus(branch);
     const ownCommits = (own.get(branch) ?? []).filter(
