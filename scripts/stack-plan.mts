@@ -125,7 +125,15 @@ const forgetRefReads = () => {
   refTipByName = undefined;
 };
 
-const git = (...args: string[]) => {
+const PATHLESS_GIT_COMMANDS = new Set(['diff', 'rev-list']);
+// A branch named like a directory, such as docs/knowledge, is ambiguous to git until `--` ends the revisions.
+const separatingPaths = (args: string[]) =>
+  PATHLESS_GIT_COMMANDS.has(args[0]) && !args.includes('--')
+    ? [...args, '--']
+    : args;
+
+const git = (...given: string[]) => {
+  const args = separatingPaths(given);
   traceGit(args);
   if (!leavesRefsAlone(args)) forgetRefReads();
   try {
@@ -418,7 +426,7 @@ const repoRoot = () => (root ??= git('rev-parse', '--show-toplevel').trim());
 const planPath = () =>
   join(repoRoot(), '.agent-context/active-work-context/stackplan.txt');
 const currentBranch = () => git('symbolic-ref', '--short', 'HEAD').trim();
-const tipOf = (ref: string) => git('rev-parse', ref).trim();
+const tipOf = (ref: string) => git('rev-parse', '--verify', ref).trim();
 
 const gitSucceeds = (...args: string[]) => {
   try {
@@ -964,7 +972,8 @@ const printOrderChanges = (current: string[], order: string[]) => {
 };
 
 // For loops of hundreds of calls, where echoing each one would bury the output.
-const gitQuiet = (...args: string[]) => {
+const gitQuiet = (...given: string[]) => {
+  const args = separatingPaths(given);
   if (!leavesRefsAlone(args)) forgetRefReads();
   return execFileSync('git', args, {
     encoding: 'utf8',

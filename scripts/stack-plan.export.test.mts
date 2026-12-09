@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 
 import {
@@ -419,6 +420,25 @@ test('export names a force push, not sync, for a stack branch whose commit was a
   assert.equal(
     lineAbove(repo, 'p1'),
     '# origin: 1 new commit to push · 1 pushed commit changed or dropped locally → git push --force-with-lease origin p1',
+  );
+});
+
+test('export reads a pushed branch named like a directory in the tree, which git would take for a path', (t) => {
+  const repo = makeRepo(t);
+  buildStack(repo, [
+    { branch: 'docs/knowledge', subject: 'add a', files: { 'a.txt': 'a\n' } },
+  ]);
+  repo.addOrigin();
+  repo.git('push', '-q', '-u', 'origin', 'main', 'docs/knowledge');
+  amendLayer(repo, 'docs/knowledge');
+  mkdirSync(join(repo.dir, 'docs/knowledge'), { recursive: true });
+  writeFileSync(join(repo.dir, 'docs/knowledge/a.md'), 'a\n');
+
+  run(repo, 'export');
+
+  assert.match(
+    lineAbove(repo, 'docs/knowledge'),
+    /^# origin: .* → git push --force-with-lease origin docs\/knowledge$/,
   );
 });
 
