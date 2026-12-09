@@ -2573,9 +2573,9 @@ const splitExtras = (extra: string[], missing: Commit[], pair: boolean) => {
   return { held, unpaired, sourceVersionOf };
 };
 
-// True where the tree has every line the commit writes where the commit writes it, whatever changed next to them since.
-const treeHoldsCommit = (sha: string, tree: string) => {
-  const patch = gitQuiet('diff', '-U0', `${sha}^`, sha, '--');
+// True where the tree has every line the change from..to writes where it writes it, whatever changed next to them since.
+const treeHoldsChange = (from: string, to: string, tree: string) => {
+  const patch = gitQuiet('diff', '-U0', from, to, '--');
   if (!patch.trim()) return true;
   // A hunk that only removes lines leaves nothing to find, so its absence cannot be confirmed.
   if (/^@@ -\S+ \+\d+,0 @@/m.test(patch)) return false;
@@ -2599,30 +2599,44 @@ const treeHoldsCommit = (sha: string, tree: string) => {
   }
 };
 
+// True where the tip already holds the change from..to, in commits of its own.
+const tipHoldsChange = (from: string, to: string, tip: string) => {
+  const merged = mergeTree(from, tip, to);
+  // A change next to the lines in the tip conflicts the merge, though the lines are there.
+  return (
+    (merged.ok && merged.tree === treeOf(tip)) ||
+    treeHoldsChange(from, to, treeOf(tip))
+  );
+};
+
 // True where the source already holds every one of these copy commits in other commits, as after splitting one in the stack.
 const heldBySource = (shas: string[], source: string) =>
   shas.length > 0 &&
-  shas.every((sha) => {
-    const merged = mergeTree(`${sha}^`, source, sha);
-    // A change next to the commit's lines in the source conflicts the merge, though the lines are there.
-    return (
-      (merged.ok && merged.tree === treeOf(source)) ||
-      treeHoldsCommit(sha, treeOf(source))
-    );
-  });
+  shas.every((sha) => tipHoldsChange(`${sha}^`, sha, source));
 
 /**
  * Finds, per copy commit, the first of `tips` that holds it: the source, then the branches above it, then wip.
- * @returns undefined where any commit is held by none, as for a review fix pushed to the copy.
+ * A later copy commit can rewrite an earlier one's lines, so where one alone is held nowhere, they are tested as one change.
+ * @returns undefined where none holds them, as for a review fix pushed to the copy.
  */
 const holdersOf = (shas: string[], tips: string[]) => {
+  const top = tips[tips.length - 1];
   const holders = new Map<string, string>();
   for (const sha of shas) {
     // wip holds the whole stack, so a commit it lacks is rejected for one merge.
-    if (!heldBySource([sha], tips[tips.length - 1])) return undefined;
-    holders.set(sha, tips.find((tip) => heldBySource([sha], tip)) as string);
+    const holder = heldBySource([sha], top)
+      ? tips.find((tip) => heldBySource([sha], tip))
+      : undefined;
+    if (holder) holders.set(sha, holder);
   }
-  return holders;
+  if (holders.size === shas.length) return holders;
+  // The copy is one line, so ancestry orders its commits.
+  const ordered = [...shas].sort((a, b) => (isAncestor(a, b) ? -1 : 1));
+  const from = `${ordered[0]}^`;
+  const to = ordered[ordered.length - 1];
+  if (!tipHoldsChange(from, to, top)) return undefined;
+  const holder = tips.find((tip) => tipHoldsChange(from, to, tip)) as string;
+  return new Map(shas.map((sha) => [sha, holder] as const));
 };
 
 const supersededLine = (sha: string, source: string) =>

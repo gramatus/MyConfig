@@ -455,6 +455,35 @@ test('extract names where a copy commit moved up the stack now sits, takes -f to
   assert.equal(repo.git('log', '--format=%s', 'main..a').trim(), 'add a');
 });
 
+test('extract drops copy commits moved up the stack where a later one rewrote the lines an earlier one added', (t) => {
+  const repo = makeRepo(t);
+  repo.commit('initial', { 'README.md': 'readme\n' });
+  repo.git('checkout', '-q', '-b', 'wip');
+  repo.commit('add a', { 'a.txt': 'a\n' });
+  repo.commit('add flag', { 'flag.txt': 'flag\n' });
+  repo.commit('describe flag', { 'flag.txt': 'flag, described\n' });
+  repo.git('branch', '__a');
+  repo.commit('wip notes', { 'notes.txt': 'notes\n' });
+  applied(repo);
+  repo.git('checkout', '-q', '--detach', 'main');
+  repo.commit('add a', { 'a.txt': 'a\n' });
+  repo.git('branch', '-f', '__a', 'HEAD');
+  repo.commit('add flag', { 'flag.txt': 'flag\n' });
+  repo.commit('describe flag', { 'flag.txt': 'flag, described\n' });
+  repo.git('branch', 'flag');
+  repo.commit('wip notes', { 'notes.txt': 'notes\n' });
+  repo.git('checkout', '-q', '-B', 'wip');
+
+  const run = applied(repo, '-f');
+
+  assert.match(
+    output(run),
+    /__a → a {2}rebuilt, 2 commits dropped as they now sit elsewhere in the stack/,
+  );
+  assert.match(output(run), /add flag → leaves a; it now sits in flag/);
+  assert.equal(repo.git('log', '--format=%s', 'main..a').trim(), 'add a');
+});
+
 test('extract still names --from-copy for a copy commit the stack holds nowhere, though wip holds the source', (t) => {
   const repo = movedUpStack(t);
   repo.git('checkout', '-q', 'a');
