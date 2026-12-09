@@ -34,5 +34,5 @@
 
     "types": ["node"]
   },
-  "include": ["*.mts", "*.mjs"]
+  "include": ["*.mts", "*.mjs", "lib/*.mts"]
 }
