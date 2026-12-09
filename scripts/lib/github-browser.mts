@@ -1,0 +1,569 @@
+// The interactive GitHub browser: a stats header that stays on screen, menus in gnist-cli's style, and pickers that open items.
+
+import { input, select, Separator } from '@inquirer/prompts';
+
+import { fetchedAgo } from './cache.mts';
+import {
+  type Activity,
+  clockTime,
+  countsByKind,
+  type DayActivity,
+  KINDS,
+  lastDays,
+  loadDayActivity,
+  parseDay,
+  todayInOslo,
+} from './day-activity.mts';
+import { repoLabel } from './github-api.mts';
+import {
+  daysSinceUpdate,
+  isStale,
+  loadOpenPrs,
+  type OpenPrs,
+  type Problem,
+  PROBLEMS,
+  REVIEW_MARKER,
+  type ReviewPr,
+  type Stage,
+  STAGE_ORDER,
+  type StagedPr,
+  STAGES,
+} from './open-prs.mts';
+import {
+  abortOnEscape,
+  isPromptAborted,
+  isPromptExited,
+  pickAndOpen,
+  type PickItem,
+} from './pick.mts';
+import { box, heading, paint, wait } from './run-log.mts';
+
+export type BrowserStart =
+  { view: 'home' } | { view: 'prs' } | { view: 'day'; date: string };
+
+type Session = {
+  openPrs: OpenPrs;
+  today: DayActivity;
+};
+
+const ENTER_ALTERNATE_SCREEN = '\u001b[?1049h';
+const LEAVE_ALTERNATE_SCREEN = '\u001b[?1049l';
+const CLEAR_SCREEN = '\u001b[2J\u001b[H';
+const DEFAULT_TERMINAL_ROWS = 40;
+// The stats box, a view heading and the prompt's own lines take about this many rows.
+const ROWS_ABOVE_AND_BELOW_LIST = 13;
+const MIN_LIST_ROWS = 5;
+const WEEK_DAYS = 7;
+
+const MENU_THEME = {
+  prefix: { idle: '', done: paint('green', '✓') },
+  icon: { cursor: '>' },
+  style: {
+    highlight: (text: string) => paint('blue', text),
+    description: (text: string) => paint('dim', text),
+    help: (text: string) => paint('gray', text),
+  },
+  indexMode: 'number',
+} as const;
+
+const listRows = () =>
+  Math.max(
+    MIN_LIST_ROWS,
+    (process.stdout.rows ?? DEFAULT_TERMINAL_ROWS) - ROWS_ABOVE_AND_BELOW_LIST,
+  );
+
+const count = (value: number, style: Parameters<typeof paint>[0]) =>
+  value === 0 ? paint('dim', '0') : paint(style, String(value));
+
+const prStatsLine = ({ authored }: OpenPrs) => {
+  const inStage = STAGE_ORDER.map((stage) => {
+    const { marker, heading: stageHeading, style } = STAGES[stage];
+    const stageCount = authored.filter((staged) => staged.stage === stage);
+    return `${paint(style, marker)} ${count(stageCount.length, style)} ${paint('dim', stageHeading.toLowerCase())}`;
+  });
+  const staleCount = authored.filter(({ pr }) => isStale(pr)).length;
+  return `${paint('bold', 'Your PRs ')}  ${paint('bold', String(authored.length))} open  ${inStage.join('  ')}  ${paint('dim', `· ${staleCount} stale`)}`;
+};
+
+const reviewStatsLine = ({ reviewRequests, botReviewCount }: OpenPrs) => {
+  const forYou = reviewRequests.filter(
+    (review) => review.isRequestedFromViewer,
+  );
+  const reviewableNow = forYou.filter((review) => review.isReviewableNow);
+  return [
+    `${paint('bold', 'Reviews  ')}  ${paint(REVIEW_MARKER.style, REVIEW_MARKER.marker)} ${count(reviewableNow.length, 'green')} you can review now`,
+    `${count(forYou.length, REVIEW_MARKER.style)} asked of you`,
+    `${count(reviewRequests.length - forYou.length, REVIEW_MARKER.style)} for your teams`,
+    paint('dim', `${botReviewCount} from bots left out`),
+  ].join(paint('dim', ' · '));
+};
+
+const activitySummary = (activities: Activity[]) =>
+  activities.length === 0
+    ? paint('dim', 'nothing yet')
+    : countsByKind(activities)
+        .map(({ kind, count: kindCount }) =>
+          paint(
+            KINDS[kind].style,
+            `${kindCount} ${kindCount === 1 ? KINDS[kind].label : KINDS[kind].plural}`,
+          ),
+        )
+        .join(paint('dim', ' · '));
+
+const drawStats = (session: Session) => {
+  process.stdout.write(CLEAR_SCREEN);
+  box(
+    `GitHub · ${session.openPrs.viewerLogin} · PRs fetched ${fetchedAgo(session.openPrs.fetchedAt)}`,
+    [
+      prStatsLine(session.openPrs),
+      reviewStatsLine(session.openPrs),
+      `${paint('bold', 'Today    ')}  ${activitySummary(session.today.activities)}`,
+    ],
+    'dim',
+  );
+};
+
+const drawView = (session: Session, title: string, detail?: string) => {
+  drawStats(session);
+  heading(title, detail);
+};
+
+type MenuChoice<Value> = {
+  name: string;
+  value: Value;
+  description?: string;
+  disabled?: boolean | string;
+};
+
+/** Shows a numbered menu under the stats, and returns the choice, or undefined on Esc. */
+const menu = async <Value,>(
+  session: Session,
+  title: string,
+  choices: (MenuChoice<Value> | Separator)[],
+) => {
+  drawView(session, title);
+  const escape = abortOnEscape();
+  try {
+    return await select(
+      {
+        message: paint(
+          'gray',
+          '(arrows or a number, Enter to choose, Esc to go back)',
+        ),
+        choices,
+        pageSize: listRows(),
+        theme: MENU_THEME,
+      },
+      { signal: escape.signal },
+    );
+  } catch (error) {
+    if (isPromptAborted(error)) {
+      return undefined;
+    }
+    throw error;
+  } finally {
+    escape.stop();
+  }
+};
+
+const countedChoice = <Value,>(
+  name: string,
+  value: Value,
+  itemCount: number,
+  description?: string,
+): MenuChoice<Value> => ({
+  name: `${name}  ${paint('dim', String(itemCount))}`,
+  value,
+  description,
+  disabled: itemCount === 0 ? '(none)' : false,
+});
+
+const stackedOn = ({ pr }: StagedPr) =>
+  pr.baseRefName !== pr.repository.defaultBranchRef?.name
+    ? `on ${pr.baseRefName}`
+    : undefined;
+
+const updatedAgo = (days: number) =>
+  days === 0 ? 'updated today' : `updated ${days}d ago`;
+
+const stagedPrItem = (staged: StagedPr): PickItem => {
+  const { marker, style, heading: stageHeading } = STAGES[staged.stage];
+  return {
+    label: `${paint(style, marker)} ${paint('bold', `${repoLabel(staged.pr.repository.nameWithOwner)}#${staged.pr.number}`)}  ${staged.pr.title}`,
+    description: [
+      stageHeading,
+      ...staged.reasons,
+      stackedOn(staged),
+      updatedAgo(daysSinceUpdate(staged.pr)),
+    ]
+      .filter(Boolean)
+      .join(' · '),
+    url: staged.pr.url,
+  };
+};
+
+const reviewItem = (review: ReviewPr): PickItem => ({
+  label: `${paint(review.isReviewableNow ? 'green' : REVIEW_MARKER.style, REVIEW_MARKER.marker)} ${paint('bold', `${repoLabel(review.pr.repository.nameWithOwner)}#${review.pr.number}`)}  ${review.pr.title}`,
+  description: [
+    `by ${review.pr.author?.login ?? 'ghost'}`,
+    review.isRequestedFromViewer ? 'asked of you' : review.teams.join(', '),
+    ...(review.isReviewableNow ? ['ready to review'] : review.reasons),
+    updatedAgo(daysSinceUpdate(review.pr)),
+  ]
+    .filter(Boolean)
+    .join(' · '),
+  url: review.pr.url,
+});
+
+const WEEKDAY_FORMAT = new Intl.DateTimeFormat('nb-NO', {
+  timeZone: 'Europe/Oslo',
+  weekday: 'short',
+  day: '2-digit',
+  month: '2-digit',
+});
+
+const activityItem = (activity: Activity, withDay: boolean): PickItem => {
+  const kind = KINDS[activity.kind];
+  const when = withDay
+    ? `${WEEKDAY_FORMAT.format(Date.parse(activity.time))} ${clockTime(activity.time)}`
+    : clockTime(activity.time);
+  return {
+    label: `${paint('dim', when)}  ${paint(kind.style, kind.marker)} ${paint('bold', repoLabel(activity.repo))}  ${activity.title}`,
+    description: [kind.label, activity.detail].filter(Boolean).join(' · '),
+    url: activity.url,
+  };
+};
+
+const showList = (
+  session: Session,
+  title: string,
+  items: PickItem[],
+  detail = String(items.length),
+) =>
+  pickAndOpen('Open', items, {
+    pageSize: listRows(),
+    redraw: () => drawView(session, title, detail),
+  });
+
+const showStagedPrs = (session: Session, title: string, prs: StagedPr[]) =>
+  showList(session, title, prs.map(stagedPrItem));
+
+const problemMenu = async (session: Session) => {
+  const needingALook = session.openPrs.authored.filter(
+    (staged) => staged.stage === 'needsAction',
+  );
+  for (;;) {
+    const withProblem = (problem: Problem) =>
+      needingALook.filter((staged) => staged.problems.includes(problem));
+    const choice = await menu<Problem | 'all'>(
+      session,
+      'PRs that need a look',
+      [
+        countedChoice('All of them', 'all', needingALook.length),
+        new Separator(),
+        ...(Object.keys(PROBLEMS) as Problem[]).map((problem) =>
+          countedChoice(
+            PROBLEMS[problem],
+            problem,
+            withProblem(problem).length,
+          ),
+        ),
+      ],
+    );
+    if (choice === undefined) {
+      return;
+    }
+    await showStagedPrs(
+      session,
+      choice === 'all' ? 'PRs that need a look' : PROBLEMS[choice],
+      choice === 'all' ? needingALook : withProblem(choice),
+    );
+  }
+};
+
+const repositoryMenu = async (session: Session) => {
+  const prsByRepo = new Map<string, StagedPr[]>();
+  for (const staged of session.openPrs.authored) {
+    const repo = staged.pr.repository.nameWithOwner;
+    prsByRepo.set(repo, [...(prsByRepo.get(repo) ?? []), staged]);
+  }
+  const busiestFirst = [...prsByRepo].toSorted(
+    ([, a], [, b]) => b.length - a.length,
+  );
+  for (;;) {
+    const repo = await menu(
+      session,
+      'Your open PRs by repository',
+      busiestFirst.map(([name, inRepo]) =>
+        countedChoice(
+          repoLabel(name),
+          name,
+          inRepo.length,
+          STAGE_ORDER.map(
+            (stage) =>
+              `${STAGES[stage].marker} ${inRepo.filter((staged) => staged.stage === stage).length}`,
+          ).join('  '),
+        ),
+      ),
+    );
+    if (repo === undefined) {
+      return;
+    }
+    const inRepo = (prsByRepo.get(repo) ?? []).toSorted(
+      (a, b) => STAGE_ORDER.indexOf(a.stage) - STAGE_ORDER.indexOf(b.stage),
+    );
+    await showStagedPrs(session, repoLabel(repo), inRepo);
+  }
+};
+
+const prsMenu = async (session: Session) => {
+  for (;;) {
+    const { authored } = session.openPrs;
+    const inStage = (stage: Stage) =>
+      authored.filter((staged) => staged.stage === stage);
+    const stale = authored.filter(({ pr }) => isStale(pr));
+    const choice = await menu<Stage | 'all' | 'stale' | 'byRepo'>(
+      session,
+      'Your open PRs',
+      [
+        countedChoice('All open PRs', 'all', authored.length),
+        new Separator(),
+        countedChoice(
+          `${paint('red', STAGES.needsAction.marker)} Need a look…`,
+          'needsAction',
+          inStage('needsAction').length,
+          'failing checks, conflicts, changes requested, behind base',
+        ),
+        countedChoice(
+          `${paint('green', STAGES.ready.marker)} Ready to merge`,
+          'ready',
+          inStage('ready').length,
+          'approved, green and no conflicts',
+        ),
+        countedChoice(
+          `${paint('yellow', STAGES.waiting.marker)} Waiting for review or checks`,
+          'waiting',
+          inStage('waiting').length,
+        ),
+        countedChoice(
+          `${paint('gray', STAGES.draft.marker)} Drafts`,
+          'draft',
+          inStage('draft').length,
+        ),
+        countedChoice(
+          'Stale',
+          'stale',
+          stale.length,
+          'no update in 14 days or more',
+        ),
+        new Separator(),
+        { name: 'By repository…', value: 'byRepo' },
+      ],
+    );
+    if (choice === undefined) {
+      return;
+    }
+    if (choice === 'needsAction') {
+      await problemMenu(session);
+    } else if (choice === 'byRepo') {
+      await repositoryMenu(session);
+    } else if (choice === 'all') {
+      await showStagedPrs(session, 'All your open PRs', authored);
+    } else if (choice === 'stale') {
+      await showStagedPrs(session, 'Your stale PRs', stale);
+    } else {
+      await showStagedPrs(session, STAGES[choice].heading, inStage(choice));
+    }
+  }
+};
+
+const reviewsMenu = async (session: Session) => {
+  for (;;) {
+    const { reviewRequests } = session.openPrs;
+    const forYou = reviewRequests.filter(
+      (review) => review.isRequestedFromViewer,
+    );
+    const reviewableNow = forYou.filter((review) => review.isReviewableNow);
+    const forTeams = reviewRequests.filter(
+      (review) => !review.isRequestedFromViewer,
+    );
+    const lists = {
+      now: { title: 'PRs you can review now', reviews: reviewableNow },
+      you: { title: 'Review requests asked of you', reviews: forYou },
+      teams: { title: "Your teams' review requests", reviews: forTeams },
+      all: { title: 'All review requests', reviews: reviewRequests },
+    };
+    const choice = await menu<keyof typeof lists>(session, 'Reviews', [
+      countedChoice(
+        'You can review now',
+        'now',
+        reviewableNow.length,
+        'asked of you, checks green, no conflicts',
+      ),
+      countedChoice('Asked of you', 'you', forYou.length),
+      countedChoice('For your teams', 'teams', forTeams.length),
+      countedChoice('All', 'all', reviewRequests.length),
+    ]);
+    if (choice === undefined) {
+      return;
+    }
+    await showList(
+      session,
+      lists[choice].title,
+      lists[choice].reviews.map(reviewItem),
+    );
+  }
+};
+
+const loadDays = (dates: string[]) =>
+  wait('Collecting activity', async (update) => {
+    const days: DayActivity[] = [];
+    for (const date of dates) {
+      days.push(await loadDayActivity(date, update));
+    }
+    return days;
+  });
+
+const showDays = async (session: Session, dates: string[], title: string) => {
+  const days = await loadDays(dates);
+  const activities = days.flatMap((day) => day.activities);
+  const oldestFetch = days.map((day) => day.fetchedAt).toSorted()[0] ?? '';
+  await showList(
+    session,
+    title,
+    activities.map((activity) => activityItem(activity, dates.length > 1)),
+    `${activitySummary(activities)}  ${paint('dim', `· fetched ${fetchedAgo(oldestFetch)}`)}`,
+  );
+};
+
+const askForDay = async () => {
+  const escape = abortOnEscape();
+  try {
+    const answer = await input(
+      {
+        message: 'Which day? (YYYY-MM-DD, yesterday or -<days>)',
+        validate: (text) => (parseDay(text) ? true : 'That is not a day.'),
+        theme: MENU_THEME,
+      },
+      { signal: escape.signal },
+    );
+    return parseDay(answer);
+  } catch (error) {
+    if (isPromptAborted(error)) {
+      return undefined;
+    }
+    throw error;
+  } finally {
+    escape.stop();
+  }
+};
+
+const doneWorkMenu = async (session: Session) => {
+  for (;;) {
+    const [yesterday, today] = lastDays(2);
+    const choice = await menu(session, 'Done work', [
+      {
+        name: `Today  ${paint('dim', String(session.today.activities.length))}`,
+        value: 'today',
+      },
+      { name: 'Yesterday', value: 'yesterday' },
+      { name: `Last ${WEEK_DAYS} days`, value: 'week' },
+      { name: 'Pick a day…', value: 'pick' },
+    ] as const);
+    if (choice === undefined) {
+      return;
+    }
+    if (choice === 'today') {
+      await showDays(session, [today], `Your activity today, ${today}`);
+    } else if (choice === 'yesterday') {
+      await showDays(
+        session,
+        [yesterday],
+        `Your activity yesterday, ${yesterday}`,
+      );
+    } else if (choice === 'week') {
+      await showDays(
+        session,
+        lastDays(WEEK_DAYS),
+        `Your activity the last ${WEEK_DAYS} days`,
+      );
+    } else {
+      const date = await askForDay();
+      if (date) {
+        await showDays(session, [date], `Your activity on ${date}`);
+      }
+    }
+  }
+};
+
+const loadSession = (refresh: boolean): Promise<Session> =>
+  wait('Loading your GitHub data', async (update) => {
+    const [openPrs, today] = await Promise.all([
+      loadOpenPrs(update, { refresh }),
+      loadDayActivity(todayInOslo(), () => {}, { refresh }),
+    ]);
+    return { openPrs, today };
+  });
+
+const homeMenu = async (session: Session) => {
+  for (;;) {
+    const choice = await menu(session, 'What do you want to see?', [
+      { name: 'My open PRs…', value: 'prs' },
+      { name: 'Reviews…', value: 'reviews' },
+      { name: 'Done work…', value: 'done' },
+      new Separator(),
+      {
+        name: `↻ Refresh`,
+        value: 'refresh',
+        description: `PRs fetched ${fetchedAgo(session.openPrs.fetchedAt)}, today's activity ${fetchedAgo(session.today.fetchedAt)}`,
+      },
+      { name: 'Quit', value: 'quit' },
+    ] as const);
+    if (choice === undefined || choice === 'quit') {
+      return;
+    }
+    if (choice === 'prs') {
+      await prsMenu(session);
+    } else if (choice === 'reviews') {
+      await reviewsMenu(session);
+    } else if (choice === 'done') {
+      await doneWorkMenu(session);
+    } else {
+      Object.assign(session, await loadSession(true));
+    }
+  }
+};
+
+const leaveAlternateScreen = () => process.stdout.write(LEAVE_ALTERNATE_SCREEN);
+
+/** Runs the browser full-screen from `start`, then gives the terminal back as it was. */
+export const browseGitHub = async (
+  start: BrowserStart,
+  { refresh = false } = {},
+) => {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    throw new Error(
+      'The browser needs a terminal. Use --print for plain output.',
+    );
+  }
+
+  process.stdout.write(ENTER_ALTERNATE_SCREEN);
+  process.once('exit', leaveAlternateScreen);
+  process.once('SIGINT', () => process.exit(130));
+  try {
+    const session = await loadSession(refresh);
+    if (start.view === 'prs') {
+      await prsMenu(session);
+    } else if (start.view === 'day') {
+      await showDays(session, [start.date], `Your activity on ${start.date}`);
+    }
+    await homeMenu(session);
+  } catch (error) {
+    if (!isPromptExited(error)) {
+      throw error;
+    }
+  } finally {
+    leaveAlternateScreen();
+    process.off('exit', leaveAlternateScreen);
+  }
+};

@@ -9,9 +9,9 @@ import { openInBrowser, paint } from './run-log.mts';
 
 export type PickItem = { label: string; description?: string; url: string };
 
-const PICKER_PAGE_SIZE = 15;
+const DEFAULT_PICKER_PAGE_SIZE = 15;
 
-const PICKER_THEME = {
+export const PICKER_THEME = {
   prefix: { idle: '', done: paint('green', '✓') },
   icon: { cursor: '>' },
   style: {
@@ -21,12 +21,16 @@ const PICKER_THEME = {
   },
 };
 
-const isPromptClosed = (error: unknown) =>
-  error instanceof Error &&
-  (error.name === 'AbortPromptError' || error.name === 'ExitPromptError');
+/** Says whether a prompt ended because the person pressed Esc, which means "go back". */
+export const isPromptAborted = (error: unknown) =>
+  error instanceof Error && error.name === 'AbortPromptError';
+
+/** Says whether a prompt ended on Ctrl+C, which means "quit". */
+export const isPromptExited = (error: unknown) =>
+  error instanceof Error && error.name === 'ExitPromptError';
 
 /** Aborts the running prompt on Esc, which inquirer itself leaves alone. */
-const abortOnEscape = () => {
+export const abortOnEscape = () => {
   const controller = new AbortController();
   emitKeypressEvents(process.stdin);
   const onKeypress = (_: string, key: { name?: string } | undefined) => {
@@ -53,19 +57,30 @@ const itemsMatching = (items: PickItem[], term: string | undefined) => {
   );
 };
 
-/** Shows `items` in a picker that narrows as you type, opens each one you pick, and returns on Esc or Ctrl+C. */
-export const pickAndOpen = async (message: string, items: PickItem[]) => {
+export type PickOptions = {
+  pageSize?: number;
+  /** Draws what goes above the picker, before it first shows and again after each item is opened. */
+  redraw?: () => void;
+};
+
+/** Shows `items` in a picker that narrows as you type, opens each one you pick, and returns on Esc; Ctrl+C throws. */
+export const pickAndOpen = async (
+  message: string,
+  items: PickItem[],
+  { pageSize = DEFAULT_PICKER_PAGE_SIZE, redraw }: PickOptions = {},
+) => {
   if (!process.stdin.isTTY) {
     throw new Error('Picking needs a terminal to type in.');
   }
 
   for (;;) {
+    redraw?.();
     const escape = abortOnEscape();
     try {
       const url = await search(
         {
-          message: `${message} ${paint('gray', '(type to narrow, Enter to open, Esc to quit)')}`,
-          pageSize: PICKER_PAGE_SIZE,
+          message: `${message} ${paint('gray', '(type to narrow, Enter to open, Esc to go back)')}`,
+          pageSize,
           theme: PICKER_THEME,
           source: (term) =>
             itemsMatching(items, term).map((item) => ({
@@ -78,7 +93,7 @@ export const pickAndOpen = async (message: string, items: PickItem[]) => {
       );
       await openInBrowser(url);
     } catch (error) {
-      if (isPromptClosed(error)) {
+      if (isPromptAborted(error)) {
         return;
       }
       throw error;
