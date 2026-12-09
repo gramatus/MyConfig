@@ -2524,12 +2524,42 @@ const splitExtras = (extra: string[], missing: Commit[], pair: boolean) => {
   return { held, unpaired, sourceVersionOf };
 };
 
+// True where the tree has every line the commit writes where the commit writes it, whatever changed next to them since.
+const treeHoldsCommit = (sha: string, tree: string) => {
+  const patch = gitQuiet('diff', '-U0', `${sha}^`, sha, '--');
+  if (!patch.trim()) return true;
+  // A hunk that only removes lines leaves nothing to find, so its absence cannot be confirmed.
+  if (/^@@ -\S+ \+\d+,0 @@/m.test(patch)) return false;
+  const env = {
+    ...process.env,
+    GIT_INDEX_FILE: join(
+      git('rev-parse', '--absolute-git-dir').trim(),
+      'stack-plan-held-index',
+    ),
+  };
+  try {
+    execFileSync('git', ['read-tree', tree], { env, stdio: 'ignore' });
+    execFileSync(
+      'git',
+      ['apply', '--cached', '--check', '-R', '--unidiff-zero', '-'],
+      { env, input: patch, stdio: ['pipe', 'ignore', 'ignore'] },
+    );
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 // True where the source already holds every one of these copy commits in other commits, as after splitting one in the stack.
 const heldBySource = (shas: string[], source: string) =>
   shas.length > 0 &&
   shas.every((sha) => {
     const merged = mergeTree(`${sha}^`, source, sha);
-    return merged.ok && merged.tree === treeOf(source);
+    // A change next to the commit's lines in the source conflicts the merge, though the lines are there.
+    return (
+      (merged.ok && merged.tree === treeOf(source)) ||
+      treeHoldsCommit(sha, treeOf(source))
+    );
   });
 
 const supersededLine = (sha: string, source: string) =>
@@ -2709,18 +2739,37 @@ const forkPointOf = (below: string, extracted: string) => {
   );
 };
 
-// Where an extracted branch's own commits start: the latest point it shares with the base or a lower extracted copy.
-const extractedForkOf = (extracted: string, extractedBelow: string[]) => {
+// Where an extracted branch's own commits start: the base, a lower copy, or as `over` a higher copy built below it in an older order.
+const extractedForkOf = (
+  extracted: string,
+  extractedBelow: string[],
+  extractedAbove: string[] = [],
+) => {
   let fork = mergeBaseOf(base, extracted);
   let on: string | undefined;
-  for (const below of extractedBelow.filter(branchExists)) {
+  let over: string | undefined;
+  // A copy inside a lower copy sits under it, not on it, as when that copy was built on it in an older order.
+  const lower = extractedBelow
+    .filter(branchExists)
+    .filter((below) => !isAncestor(extracted, below));
+  for (const below of lower) {
     const forkOnBelow = forkPointOf(below, extracted);
     if (forkOnBelow !== fork && isAncestor(fork, forkOnBelow)) {
       fork = forkOnBelow;
       on = below;
     }
   }
-  return { fork, on };
+  for (const above of extractedAbove.filter(branchExists)) {
+    const aboveTip = tipOf(above);
+    const inside =
+      aboveTip !== tipOf(extracted) && isAncestor(aboveTip, extracted);
+    if (inside && aboveTip !== fork && isAncestor(fork, aboveTip)) {
+      fork = aboveTip;
+      on = undefined;
+      over = above;
+    }
+  }
+  return { fork, on, over };
 };
 
 // Where a copy's own commits start when they sit on commits the base holds, as when a lower copy in its chain landed.
@@ -3116,6 +3165,7 @@ const mirrorStatus = (
   sourceCommits: Commit[],
   pulls?: Map<string, PullRequest>,
   pushClears?: number[],
+  sourcesAbove: string[] = [],
 ) => {
   const extracted = extractedNameOf(source);
   if (!branchExists(extracted)) {
@@ -3123,8 +3173,14 @@ const mirrorStatus = (
     const atTip = pull ? ` · PR #${pull.number}, goes back at the tip` : '';
     return `${MIRROR_STATUS_PREFIX}${extracted} · not extracted${atTip} → stack-plan extract`;
   }
-  const found = extractedForkOf(extracted, sourcesBelow.map(extractedNameOf));
-  const { on } = found;
+  const found = extractedForkOf(
+    extracted,
+    sourcesBelow.map(extractedNameOf),
+    sourcesAbove.map(extractedNameOf),
+  );
+  const { on, over } = found;
+  const holder =
+    sourcesAbove.find((above) => extractedNameOf(above) === over) ?? source;
   let { fork } = found;
   let { missing, extraCount, extra } = compareWithExtracted(
     sourceCommits,
@@ -3132,7 +3188,7 @@ const mirrorStatus = (
     fork,
   );
   const landedTip =
-    on === undefined && extraCount
+    on === undefined && !over && extraCount
       ? landedForkOf(extracted, fork, sourceCommits)
       : undefined;
   if (landedTip) {
@@ -3144,7 +3200,7 @@ const mirrorStatus = (
     ));
   }
   const chained =
-    on === undefined && extraCount && !landedTip
+    on === undefined && !over && extraCount && !landedTip
       ? chainForkOf(extracted, fork, sourcesBelow)
       : undefined;
   if (chained) {
@@ -3158,7 +3214,7 @@ const mirrorStatus = (
   const split = splitExtras(extra, missing, true);
   const { held, sourceVersionOf } = split;
   const superseded = new Set(
-    !held && heldBySource(split.unpaired, source) ? split.unpaired : [],
+    !held && heldBySource(split.unpaired, holder) ? split.unpaired : [],
   );
   const unpaired = superseded.size ? [] : split.unpaired;
   const pull = pulls?.get(extracted);
@@ -3168,7 +3224,8 @@ const mirrorStatus = (
     !unpaired.length &&
     !landedTip &&
     !chained &&
-    !onOldCopy
+    !onOldCopy &&
+    !over
   ) {
     const replacing = new Set(sourceVersionOf.values());
     // replayOnto signs each commit, and export must not ask for a key.
@@ -3191,9 +3248,13 @@ const mirrorStatus = (
     }
   }
   const onOldBase =
-    on === undefined && !landedTip && !chained && fork !== tipOf(base);
+    on === undefined && !over && !landedTip && !chained && fork !== tipOf(base);
   const stale =
-    landedTip !== undefined || chained !== undefined || onOldCopy || onOldBase;
+    landedTip !== undefined ||
+    chained !== undefined ||
+    onOldCopy ||
+    onOldBase ||
+    over !== undefined;
   const origin = originState(extracted, copyOriginCommands(extracted), true);
   const optional = pushIsOptional(origin, pulls, extracted, pushClears);
   // Origin's new work comes into the copy first, the copy's into the source next, and a push goes last.
@@ -3201,7 +3262,12 @@ const mirrorStatus = (
     ? origin.command
     : unpaired.length && !held
       ? `stack-plan extract --from-copy ${source}`
-      : missing.length || extraCount || landedTip || chained || onOldCopy
+      : missing.length ||
+          extraCount ||
+          landedTip ||
+          chained ||
+          onOldCopy ||
+          over
         ? 'stack-plan extract'
         : onOldBase
           ? 'stack-plan extract --rebase'
@@ -3222,6 +3288,7 @@ const mirrorStatus = (
     ...(landedTip ? [`on landed commits`] : []),
     ...(chained ? [`on a missing ${chained.on}`] : []),
     ...(onOldCopy ? [`on an old ${on}`] : []),
+    ...(over ? [`on ${over}, whose source sits above it`] : []),
     ...(onOldBase ? [`on an old ${base}`] : []),
     ...(pull?.conflicting
       ? [
@@ -3242,7 +3309,7 @@ const mirrorStatus = (
       : []),
     ...(superseded.size && extraCount
       ? [
-          `${countOf(superseded.size, 'commit')} held by ${source} in other commits`,
+          `${countOf(superseded.size, 'commit')} held by ${holder} in other commits`,
         ]
       : []),
     ...originParts,
@@ -3372,15 +3439,19 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
       const forkFound = extractedForkOf(
         extracted,
         sources.slice(0, i).map(extractedNameOf),
+        sources.slice(i + 1).map(extractedNameOf),
       );
       let { on, fork } = forkFound;
+      const { over } = forkFound;
+      // The higher source holds the copy's commits that moved up the stack, as the copy it was built on did.
+      const holder = over ? (sourceOfCopy(over) ?? source) : source;
       let { missing, extraCount, extra, sameAs } = compareWithExtracted(
         commits,
         extracted,
         fork,
       );
       const landedTip =
-        on === undefined && extraCount
+        on === undefined && !over && extraCount
           ? landedForkOf(extracted, fork, commits)
           : undefined;
       if (landedTip) {
@@ -3392,7 +3463,7 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
         ));
       }
       const chained =
-        on === undefined && extraCount && !landedTip
+        on === undefined && !over && extraCount && !landedTip
           ? chainForkOf(extracted, fork, sources.slice(0, i))
           : undefined;
       if (chained) {
@@ -3418,7 +3489,7 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
         const split = splitExtras(extra, missing, true);
         const { held } = split;
         sourceVersionOf = split.sourceVersionOf;
-        if (!held && heldBySource(split.unpaired, source))
+        if (!held && heldBySource(split.unpaired, holder))
           superseded = new Set(split.unpaired);
         const unpaired = superseded.size ? [] : split.unpaired;
         if (held || unpaired.length) {
@@ -3447,7 +3518,7 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
               `  ${yellow(copySha.slice(0, 10))} → ${commitLine(sourceVersion).trimStart()}`,
             );
           for (const sha of superseded)
-            console.log(supersededLine(sha, source));
+            console.log(supersededLine(sha, holder));
           leftForExtract.push(extracted);
           return;
         }
@@ -3459,12 +3530,20 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
       const movedOn = onTip !== undefined && onTip !== fork ? on : undefined;
       if (landedOnly && !landedTip && !movedOn) return;
       const onOldBase =
-        rebaseCopies && on === undefined && !landedTip && fork !== tipOf(base);
+        rebaseCopies &&
+        on === undefined &&
+        !over &&
+        !landedTip &&
+        fork !== tipOf(base);
       // A copy on the base whose source has since come to need a lower copy goes where a new copy would.
       const needsLower =
         on === undefined && !landedTip && targetOf(source).onto !== base;
       const replaces = sourceVersionOf.size > 0 || superseded.size > 0;
-      const rebuildsOnBase = landedTip !== undefined || onOldBase || needsLower;
+      const rebuildsOnBase =
+        landedTip !== undefined ||
+        onOldBase ||
+        needsLower ||
+        over !== undefined;
       if (!missing.length && !rebuildsOnBase && !movedOn && !replaces) {
         good(`${label}  up to date`);
         return;
@@ -3477,9 +3556,11 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
           findings++;
           const sitsOn = landedTip
             ? 'landed commits'
-            : needsLower
-              ? base
-              : `an older ${base}`;
+            : over
+              ? `${over}, whose source sits above it`
+              : needsLower
+                ? base
+                : `an older ${base}`;
           bad(`${label}  sits on ${sitsOn}, but ${blocker}`);
           return;
         }
@@ -3495,7 +3576,7 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
       const rebuildStart = rebuildOn ? start : replaces ? fork : undefined;
       // The source's versions already sit on the moved lower copy's commits, where the copy's own may conflict.
       const versionOf =
-        movedOn || needsLower
+        movedOn || needsLower || over
           ? new Map([...sameAs, ...sourceVersionOf])
           : sourceVersionOf;
       const replay = rebuildStart
@@ -3532,14 +3613,16 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
         const where = rebuildOn ? ` on ${rebuildOn}` : '';
         const off = landedTip
           ? ', off landed commits'
-          : needsLower
-            ? `, which ${source} now needs`
-            : '';
+          : over
+            ? `, off ${over}, whose source sits above it`
+            : needsLower
+              ? `, which ${source} now needs`
+              : '';
         const replaced = sourceVersionOf.size
           ? `, ${countOf(sourceVersionOf.size, 'commit')} replaced by ${source}'s version`
           : '';
         const dropped = superseded.size
-          ? `, ${countOf(superseded.size, 'commit')} dropped as ${source} holds ${superseded.size === 1 ? 'it' : 'them'} in other commits`
+          ? `, ${countOf(superseded.size, 'commit')} dropped as ${holder} holds ${superseded.size === 1 ? 'it' : 'them'} in other commits`
           : '';
         const remote = remoteOf(extracted);
         // Origin may already hold the same files, as when GitHub's Update branch made the same rebase.
@@ -3552,7 +3635,7 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
           console.log(
             `  ${yellow(copySha.slice(0, 10))} → ${commitLine(sourceVersion).trimStart()}`,
           );
-        for (const sha of superseded) console.log(supersededLine(sha, source));
+        for (const sha of superseded) console.log(supersededLine(sha, holder));
         rebuilt.push(extracted);
         if (pushed) forcePushes.push(extracted);
       } else good(`${label}  ${added}`);
@@ -3850,10 +3933,24 @@ const takeFromCopies = (names: string[], apply: boolean) => {
     throw new Error(
       `${noCopy.join(', ')} has no extracted copy to take from; run stack-plan extract --apply first`,
     );
+  const sources = branches.filter(isExtractSource);
+  // Taking such a copy would bring in the commits of the higher copy it sits on, which the stack already holds above.
+  const builtOnHigher = names.flatMap((name) => {
+    const at = sources.indexOf(name);
+    const { over } = extractedForkOf(
+      extractedNameOf(name),
+      sources.slice(0, at).map(extractedNameOf),
+      sources.slice(at + 1).map(extractedNameOf),
+    );
+    return over ? [`${extractedNameOf(name)} sits on ${over}`] : [];
+  });
+  if (builtOnHigher.length)
+    throw new Error(
+      `${builtOnHigher.join(', ')}, the copy of a ${EXTRACT_SOURCE_PREFIX} branch above it, as built in an older stack order; to rebuild the line: stack-plan extract`,
+    );
   const lowest = branches.findIndex((branch) => names.includes(branch));
   const below = branches[lowest - 1];
   const start = below ? tipOf(below) : forkOf(wip);
-  const sources = branches.filter(isExtractSource);
   heading(`Take ${names.join(', ')} from the extracted copies`);
   let findings = 0;
   let takenCount = 0;
@@ -4936,6 +5033,7 @@ const exportPlan = () => {
           own.get(branch) ?? [],
           pulls,
           pushClears.get(extractedNameOf(branch)),
+          sources.slice(sources.indexOf(branch) + 1),
         )
       : originStatus(branch);
     const ownCommits = (own.get(branch) ?? []).filter(

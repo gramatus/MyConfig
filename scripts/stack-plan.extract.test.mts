@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
 
 import {
@@ -6,6 +7,7 @@ import {
   buildStack,
   landOnMain,
   makeRepo,
+  planPath,
   type Repo,
   type Run,
 } from './stack-plan.fixture.mts';
@@ -729,6 +731,102 @@ test('extract rebuilds a copy on main onto the copy of a lower __ branch its sou
   assert.match(output(run), /__a → a {2}rebuilt on fix, which __a now needs/);
   assert.equal(tip(repo, 'a~2'), tip(repo, 'fix'));
   assert.equal(repo.git('show', 'a:shared.txt'), 'two\n');
+});
+
+/**
+ * Copies b, c and a form one line, built when __b and __c sat below __a; __a is now at the bottom, and its old commit's pipe.txt hunk moved into __b's.
+ * __a also adds a line right after that hunk, so merging the old commit onto __c conflicts though __c holds it.
+ */
+const reorderedLineStack = (t: TestContext) => {
+  const repo = makeRepo(t);
+  repo.commit('initial', {
+    'README.md': 'readme\n',
+    'pipe.txt': 'plan\nexit\nnext\n',
+  });
+  repo.git('checkout', '-q', '-b', 'wip');
+  repo.commit('show errors', { 'show.txt': 'show\n' });
+  repo.git('branch', 'b');
+  repo.commit('add checks', { 'checks.txt': 'checks\n' });
+  repo.git('branch', 'c');
+  repo.commit('clear findings', {
+    'target.txt': 'target\n',
+    'pipe.txt': 'plan\nexit quoted\nnext\n',
+  });
+  repo.git('branch', 'a');
+  repo.git('checkout', '-q', '-B', 'wip', 'main');
+  repo.commit('clear target finding', {
+    'target.txt': 'target\n',
+    'pipe.txt': 'plan\nexit\nleak\nnext\n',
+  });
+  repo.git('branch', '__a');
+  repo.commit('show errors', {
+    'show.txt': 'show\n',
+    'pipe.txt': 'plan\nexit quoted\nleak\nnext\n',
+  });
+  repo.git('branch', '__b');
+  repo.commit('add checks', { 'checks.txt': 'checks\n' });
+  repo.git('branch', '__c');
+  repo.commit('wip notes', { 'notes.txt': 'notes\n' });
+  for (const [branch, needed] of [
+    ['__b', '__a'],
+    ['__c', '__b'],
+  ]) {
+    const declared = repo.stackPlan('needs', branch, needed, '-b', 'main');
+    assert.equal(declared.status, 0, output(declared));
+  }
+  return repo;
+};
+
+test('extract rebuilds a line of copies built in an older stack order in the current order, and names no --from-copy', (t) => {
+  const repo = reorderedLineStack(t);
+
+  const run = applied(repo);
+
+  assert.match(
+    output(run),
+    /__a → a {2}rebuilt on main, off c, whose source sits above it, 1 commit dropped as __c holds it in other commits, \+1 commit/,
+  );
+  assert.doesNotMatch(output(run), /--from-copy/);
+  assert.equal(parentOf(repo, 'a'), tip(repo, 'main'));
+  assert.equal(
+    repo.git('log', '--format=%s', 'main..a').trim(),
+    'clear target finding',
+  );
+  assert.equal(parentOf(repo, 'b'), tip(repo, 'a'));
+  assert.equal(
+    repo.git('show', 'b:pipe.txt'),
+    'plan\nexit quoted\nleak\nnext\n',
+  );
+  // c sat inside the old a, which must not count as c sitting on a.
+  assert.equal(parentOf(repo, 'c'), tip(repo, 'b'));
+});
+
+test('export names extract for a copy built on the copy of a higher __ branch', (t) => {
+  const repo = reorderedLineStack(t);
+
+  const run = repo.stackPlan('export', '-b', 'main');
+
+  assert.equal(run.status, 0, output(run));
+  const lines = readFileSync(planPath(repo), 'utf8').split('\n');
+  const mirror = lines[lines.indexOf('update-ref refs/heads/__a') - 1];
+  assert.match(
+    mirror,
+    /^# mirror: a · .*on c, whose source sits above it.* → stack-plan extract$/,
+  );
+});
+
+test('extract --from-copy refuses a copy built on the copy of a higher __ branch, and names extract', (t) => {
+  const repo = reorderedLineStack(t);
+  const wipTip = tip(repo, 'wip');
+
+  const run = repo.stackPlan('extract', '--from-copy', '__a', '-b', 'main');
+
+  assert.notEqual(run.status, 0, output(run));
+  assert.match(
+    output(run),
+    /a sits on c, the copy of a __ branch above it, as built in an older stack order; to rebuild the line: stack-plan extract/,
+  );
+  assert.equal(tip(repo, 'wip'), wipTip);
 });
 
 test('extract --from-copy refuses when the branch above would conflict with the copy commit it takes, names -f, and rewrites nothing', (t) => {
