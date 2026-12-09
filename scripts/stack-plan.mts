@@ -54,6 +54,7 @@ const BASE_STATUS_PREFIX = '# base: ';
 const EXTRACT_SOURCE_PREFIX = '__';
 const ORDER_KEY = 'stackplan.order';
 const NEW_KEY = 'stackplan.new';
+const BUILT_KEY = 'stackplan.built';
 const MODE_KEY = 'stackplan.mode';
 
 // Colour only a terminal, and never when NO_COLOR is set (https://no-color.org).
@@ -887,12 +888,41 @@ const logPreRebase = (sha: string) => {
   writeFileSync(path, `[${stamp}] ${sha}\n${earlier}`);
 };
 
+// Each branch's tip when the order was last saved, in the order the history then had; an entry counts only while its branch still points there.
+const builtOrder = () =>
+  new Map(
+    words(readConfig(BUILT_KEY)).map((entry) => {
+      const [branch, sha] = entry.split(':');
+      return [branch, sha] as const;
+    }),
+  );
+
+/** Saves the stack order, and keeps the order `current` was built in until a rebase makes the history follow the new one. */
+const saveOrder = (order: string[], current: string[]) => {
+  // ':' cannot appear in a ref name, so it separates a branch from its tip.
+  if (order.join(' ') === current.join(' ')) {
+    if (readConfig(BUILT_KEY)) git('config', '--unset', BUILT_KEY);
+  } else
+    git(
+      'config',
+      BUILT_KEY,
+      current.map((branch) => `${branch}:${tipOf(branch)}`).join(' '),
+    );
+  git('config', ORDER_KEY, order.join(' '));
+};
+
 // Stack branches bottom to top, each one's own commits, and the commits above the topmost one that still wait to move.
 const readStack = (wip: string) => {
   const stored = words(readConfig(ORDER_KEY));
-  // Branches sharing a commit have no order in git, so the saved order decides.
-  const rank = (branch: string) =>
-    stored.includes(branch) ? stored.indexOf(branch) : stored.length;
+  const built = builtOrder();
+  // Branches sharing a commit have no order in git, so the order the history was built in decides, then the saved order.
+  const rankAt = (sha: string, branches: string[]) => {
+    const order = branches.every((branch) => built.get(branch) === sha)
+      ? [...built.keys()]
+      : stored;
+    return (branch: string) =>
+      order.includes(branch) ? order.indexOf(branch) : order.length;
+  };
   const records = git(
     'log',
     '--reverse',
@@ -919,9 +949,11 @@ const readStack = (wip: string) => {
     // A copy kept at its source's tip stays at or below it, off the stack.
     const isCopy = (branch: string) =>
       i <= (sourceAt.get(`${EXTRACT_SOURCE_PREFIX}${branch}`) ?? -1);
-    const stack = refsOf(refs)
-      .filter((branch) => branch !== wip && !isCopy(branch))
-      .sort((a, b) => rank(a) - rank(b));
+    const here = refsOf(refs).filter(
+      (branch) => branch !== wip && !isCopy(branch),
+    );
+    const rank = rankAt(sha, here);
+    const stack = here.sort((a, b) => rank(a) - rank(b));
     return { sha, subject, branches: stack, note: note?.trim() ?? '' };
   });
   const topIndex = line.findLastIndex((commit) => commit.branches.length > 0);
@@ -963,12 +995,29 @@ const movesOut = (
 const noteFor = (target: string | undefined, from: string | undefined) =>
   target === undefined || target === from ? '' : target;
 
-const printOrderChanges = (current: string[], order: string[]) => {
+const printOrderChanges = (
+  current: string[],
+  order: string[],
+  own?: Map<string, Commit[]>,
+) => {
   const below = (branch: string) => order[order.indexOf(branch) - 1] ?? base;
   for (const branch of order.filter((name) => !current.includes(name)))
     console.log(`${cyan(branch)}  new, above ${below(branch)}`);
-  for (const branch of movedBranches(current, order))
-    console.log(`${cyan(branch)}  moves above ${below(branch)}`);
+  // The commits that travel with a moved branch, so a wrong split shows before the rebase.
+  const carried = (branch: string) => {
+    if (!own) return '';
+    const commits = own.get(branch) ?? [];
+    return commits.length
+      ? `, taking ${countOf(commits.length, 'commit')} of its own`
+      : ', with no commits of its own';
+  };
+  for (const branch of movedBranches(current, order)) {
+    console.log(
+      `${cyan(branch)}  moves above ${below(branch)}${carried(branch)}`,
+    );
+    for (const commit of own?.get(branch) ?? [])
+      console.log(commitLine(commit));
+  }
 };
 
 // For loops of hundreds of calls, where echoing each one would bury the output.
@@ -4522,7 +4571,7 @@ const markBranches = (names: string[]) => {
       renamed(commit.note),
       commit.sha,
     );
-  git('config', ORDER_KEY, markedOrder.join(' '));
+  saveOrder(markedOrder, branches.map(renamed));
   const waiting = words(readConfig(NEW_KEY));
   if (waiting.length) git('config', NEW_KEY, waiting.map(renamed).join(' '));
   good(`${names.length} branch${names.length === 1 ? '' : 'es'} renamed`);
@@ -4687,7 +4736,7 @@ const unmarkBranches = (names: string[]) => {
       renamed(commit.note),
       commit.sha,
     );
-  git('config', ORDER_KEY, unmarkedOrder.join(' '));
+  saveOrder(unmarkedOrder, branches.map(renamed));
   const waiting = words(readConfig(NEW_KEY));
   if (waiting.length) git('config', NEW_KEY, waiting.map(renamed).join(' '));
   good(`${names.length} branch${names.length === 1 ? '' : 'es'} renamed`);
@@ -5639,13 +5688,13 @@ const savePlan = () => {
     good(`${toTag.length} notes ${dryRun ? 'would change' : 'changed'}`);
   else good('notes already match the plan');
 
-  printOrderChanges(branches, updateRefs);
+  printOrderChanges(branches, updateRefs, own);
   if (
     updateRefs.join(' ') !== readConfig(ORDER_KEY) ||
     created.join(' ') !== readConfig(NEW_KEY)
   ) {
     if (!dryRun) {
-      git('config', ORDER_KEY, updateRefs.join(' '));
+      saveOrder(updateRefs, branches);
       if (created.length) git('config', NEW_KEY, created.join(' '));
       else if (readConfig(NEW_KEY)) git('config', '--unset', NEW_KEY);
     }
@@ -6245,7 +6294,12 @@ const verifyRebase = () => {
       `  git restore --source=${recorded.slice(0, 10)} --staged --worktree :/`,
     );
   }
-  if (treeOk && !droppedOrAdded.length) tidyAfterRebase(wip, cutBranches);
+  if (treeOk && !droppedOrAdded.length)
+    tidyAfterRebase(
+      wip,
+      cutBranches,
+      !readHeader(CUT_PREFIX) && !syncLine && !takenLine && !handFork,
+    );
   if (explainedByStops) {
     const by = [
       ...(atStops.files.size ? ['at stops'] : []),
@@ -6307,9 +6361,16 @@ const clearAdoptions = () => {
 };
 
 // Runs once verify has passed, so the plan's bookkeeping catches up with what the rebase did.
-const tidyAfterRebase = (wip: string, cutBranches: string[]) => {
+const tidyAfterRebase = (
+  wip: string,
+  cutBranches: string[],
+  followsOrder: boolean,
+) => {
   clearReachedStops();
   clearAdoptions();
+  // apply's todo lists the branches in the saved order, so the history now has it.
+  if (followsOrder && readConfig(BUILT_KEY) && !dryRun)
+    git('config', '--unset', BUILT_KEY);
   const order = words(readConfig(ORDER_KEY));
   if (cutBranches.some((branch) => order.includes(branch))) {
     if (!dryRun)

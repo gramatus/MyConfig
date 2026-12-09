@@ -112,6 +112,58 @@ test('apply moves a branch whose update-ref line moved, with its own commits as 
   assert.equal(repo.git('config', '--get', 'stackplan.order').trim(), 'p2 p1');
 });
 
+/** `lz` is empty and shares its tip with `p3`, above it in the saved order, so only that order tells the two apart. */
+const tiedStack = (t: TestContext) => {
+  const repo = makeRepo(t);
+  buildStack(repo, [
+    { branch: 'p1', subject: 'add one', files: { 'one.txt': 'one\n' } },
+    { branch: 'p2', subject: 'add two', files: { 'two.txt': 'two\n' } },
+    { branch: 'p3', subject: 'add three', files: { 'three.txt': 'three\n' } },
+  ]);
+  repo.git('branch', 'lz', 'p3');
+  repo.git('config', 'stackplan.order', 'p1 p2 p3 lz');
+  return repo;
+};
+
+test('apply moves an empty branch sharing its tip with the branch below it down without the commits of that branch, after a preview saved the new order', (t) => {
+  const repo = tiedStack(t);
+  editPlan(repo, (lines) =>
+    placeAbove(
+      lines,
+      'update-ref refs/heads/lz',
+      (line) => line === 'update-ref refs/heads/p2',
+    ),
+  );
+
+  const preview = repo.stackPlan('preview', '-b', 'main');
+  applied(repo);
+
+  assert.equal(preview.status, 0, output(preview));
+  assert.match(
+    output(preview),
+    /lz {2}moves above p1, with no commits of its own/,
+  );
+  assert.equal(tip(repo, 'lz'), tip(repo, 'p1'));
+  assert.equal(subjects(repo, 'lz..p2'), 'add two');
+  assert.equal(subjects(repo, 'p2..p3'), 'add three');
+});
+
+test('apply moves a branch up past the empty branch sharing its tip, taking its own commits', (t) => {
+  const repo = tiedStack(t);
+  editPlan(repo, (lines) =>
+    placeAbove(
+      lines,
+      'update-ref refs/heads/lz',
+      (line) => line === 'update-ref refs/heads/p3',
+    ),
+  );
+
+  applied(repo);
+
+  assert.equal(tip(repo, 'lz'), tip(repo, 'p2'));
+  assert.equal(subjects(repo, 'lz..p3'), 'add three');
+});
+
 test('apply creates a branch named by a new update-ref line, holding the picks above it', (t) => {
   const { repo, waiting } = waitingCommit(t);
   editPlan(repo, (lines) =>
