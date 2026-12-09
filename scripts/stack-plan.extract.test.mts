@@ -484,6 +484,76 @@ test('extract drops copy commits moved up the stack where a later one rewrote th
   assert.equal(repo.git('log', '--format=%s', 'main..a').trim(), 'add a');
 });
 
+/** Copies `c` on `a` and `d` on `c`, then `__b` slipped in between `__a` and `__c`, with `__b` needing `__a` and `__c` needing `__b`. */
+const slippedInStack = (t: TestContext, withCopyOfB: boolean) => {
+  const repo = makeRepo(t);
+  repo.commit('initial', { 'README.md': 'readme\n' });
+  repo.git('checkout', '-q', '-b', 'wip');
+  repo.commit('add a', { 'a.txt': 'a\n' });
+  repo.git('branch', '__a');
+  repo.commit('edit a in c', { 'a.txt': 'a, c\n' });
+  repo.git('branch', '__c');
+  repo.commit('edit a in d', { 'a.txt': 'a, d\n' });
+  repo.git('branch', '__d');
+  repo.commit('wip notes', { 'notes.txt': 'notes\n' });
+  applied(repo);
+  repo.git('checkout', '-q', '--detach', '__a');
+  repo.commit('add b', { 'b.txt': 'b\n' });
+  repo.git('branch', '__b');
+  repo.commit('edit a in c', { 'a.txt': 'a, c\n' });
+  repo.git('branch', '-f', '__c', 'HEAD');
+  repo.commit('edit a in d', { 'a.txt': 'a, d\n' });
+  repo.git('branch', '-f', '__d', 'HEAD');
+  repo.commit('wip notes', { 'notes.txt': 'notes\n' });
+  repo.git('checkout', '-q', '-B', 'wip');
+  if (withCopyOfB) {
+    repo.git('checkout', '-q', '--detach', 'a');
+    repo.git('cherry-pick', '__b');
+    repo.git('branch', 'b');
+    repo.git('checkout', '-q', 'wip');
+  }
+  for (const [branch, needed] of [
+    ['__b', '__a'],
+    ['__c', '__b'],
+  ]) {
+    const declared = repo.stackPlan('needs', branch, needed, '-b', 'main');
+    assert.equal(declared.status, 0, output(declared));
+  }
+  return repo;
+};
+
+test('extract puts a new copy into the middle of a line when the copy above it is declared to need it, and rebuilds the copies above', (t) => {
+  const repo = slippedInStack(t, false);
+
+  const check = repo.stackPlan('extract', '-b', 'main');
+  applied(repo);
+
+  assert.equal(check.status, 0, output(check));
+  assert.match(output(check), /__b → b {2}new on a/);
+  assert.match(output(check), /__c → c {2}rebuilt on b, which __c now needs/);
+  assert.match(output(check), /__d → d {2}rebuilt on c/);
+  assert.equal(parentOf(repo, 'b'), tip(repo, 'a'));
+  assert.equal(parentOf(repo, 'c'), tip(repo, 'b'));
+  assert.equal(parentOf(repo, 'd'), tip(repo, 'c'));
+});
+
+test('export names extract for a copy below the copy of a need declared since, and extract lifts it onto that copy', (t) => {
+  const repo = slippedInStack(t, true);
+
+  const run = repo.stackPlan('export', '-b', 'main');
+  applied(repo);
+
+  assert.equal(run.status, 0, output(run));
+  const lines = readFileSync(planPath(repo), 'utf8').split('\n');
+  const mirror = lines.find((line) => line.startsWith('# mirror: c ')) ?? '';
+  assert.match(
+    mirror,
+    /^# mirror: c · .*on a, below b, which it now needs.* → stack-plan extract$/,
+  );
+  assert.equal(parentOf(repo, 'c'), tip(repo, 'b'));
+  assert.equal(parentOf(repo, 'd'), tip(repo, 'c'));
+});
+
 test('extract still names --from-copy for a copy commit the stack holds nowhere, though wip holds the source', (t) => {
   const repo = movedUpStack(t);
   repo.git('checkout', '-q', 'a');

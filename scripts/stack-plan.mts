@@ -3120,13 +3120,18 @@ const lineTipOf = (
   branch: string,
   group: string[],
   sitsOn: Map<string, string | undefined>,
+  needsBranch: (member: string) => boolean = () => false,
 ): { tip?: string; fork?: string[]; apart?: string[] } => {
   const needs = group.filter((member) => member !== branch);
   let tip = needs.at(-1);
   if (!tip) return {};
   for (;;) {
+    // A copy whose source needs the branch goes above the branch's copy, so the line stops below it.
     const above = [...sitsOn]
-      .filter(([member, on]) => on === tip && member !== branch)
+      .filter(
+        ([member, on]) =>
+          on === tip && member !== branch && !needsBranch(member),
+      )
       .map(([member]) => member);
     if (above.length > 1) return { tip, fork: above };
     if (above.length) {
@@ -3313,6 +3318,20 @@ const mirrorStatus = (
   const unpaired = superseded.size ? [] : split.unpaired;
   const pull = pulls?.get(extracted);
   const onOldCopy = on !== undefined && tipOf(on) !== fork;
+  // A declared need above the copy this one sits on, whose copy is not below it, lifts this copy onto that one.
+  const atBelow = sourcesBelow.findIndex((s) => extractedNameOf(s) === on);
+  const liftedTo =
+    on === undefined || over
+      ? undefined
+      : declaredNeeds(source, sourcesBelow)
+          .filter(
+            (need) =>
+              sourcesBelow.indexOf(need) > atBelow &&
+              branchExists(extractedNameOf(need)) &&
+              !isAncestor(extractedNameOf(need), extracted),
+          )
+          .map(extractedNameOf)
+          .at(-1);
   if (
     sourceVersionOf.size &&
     !unpaired.length &&
@@ -3348,6 +3367,7 @@ const mirrorStatus = (
     chained !== undefined ||
     onOldCopy ||
     onOldBase ||
+    liftedTo !== undefined ||
     over !== undefined;
   const origin = originState(extracted, copyOriginCommands(extracted), true);
   const optional = pushIsOptional(origin, pulls, extracted, pushClears);
@@ -3361,6 +3381,7 @@ const mirrorStatus = (
           landedTip ||
           chained ||
           onOldCopy ||
+          liftedTo ||
           over
         ? 'stack-plan extract'
         : onOldBase
@@ -3382,6 +3403,7 @@ const mirrorStatus = (
     ...(landedTip ? [`on landed commits`] : []),
     ...(chained ? [`on a missing ${chained.on}`] : []),
     ...(onOldCopy ? [`on an old ${on}`] : []),
+    ...(liftedTo ? [`on ${on}, below ${liftedTo}, which it now needs`] : []),
     ...(over ? [`on ${over}, whose source sits above it`] : []),
     ...(onOldBase ? [`on an old ${base}`] : []),
     ...(pull?.conflicting
@@ -3457,6 +3479,7 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
   const rebuilt: string[] = [];
   const leftForExtract: string[] = [];
   const forcePushes: string[] = [];
+  const baseChanges: string[] = [];
   const landedCopies = new Set<string>();
   const plannedTip = new Map<string, string>();
   let findings = 0;
@@ -3483,6 +3506,9 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
       source,
       groupOf.get(source) ?? [source],
       sitsOn,
+      (member) =>
+        branches.indexOf(member) > branches.indexOf(source) &&
+        (groupOf.get(member) ?? []).includes(source),
     );
     if (!tip) return { onto: base, start: tipOf(base) };
     const onto = extractedNameOf(tip);
@@ -3652,11 +3678,22 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
       // A copy on the base whose source has since come to need a lower copy goes where a new copy would.
       const needsLower =
         on === undefined && !landedTip && targetOf(source).onto !== base;
+      // A copy on a lower copy whose source has since come to need a copy above that one moves up onto it.
+      const lifted = on === undefined || over ? undefined : targetOf(source);
+      const needsHigher =
+        lifted !== undefined &&
+        !lifted.problem &&
+        lifted.on !== undefined &&
+        lifted.onto !== on &&
+        branches.indexOf(lifted.on) >
+          branches.indexOf(sourceOfCopy(on) ?? source) &&
+        (groupOf.get(source) ?? []).includes(lifted.on);
       const replaces = sourceVersionOf.size > 0 || superseded.size > 0;
       const rebuildsOnBase =
         landedTip !== undefined ||
         onOldBase ||
         needsLower ||
+        needsHigher ||
         over !== undefined;
       if (!missing.length && !rebuildsOnBase && !movedOn && !replaces) {
         good(`${label}  up to date`);
@@ -3674,7 +3711,9 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
               ? `${over}, whose source sits above it`
               : needsLower
                 ? base
-                : `an older ${base}`;
+                : needsHigher
+                  ? `${on}, below a copy it now needs`
+                  : `an older ${base}`;
           bad(`${label}  sits on ${sitsOn}, but ${blocker}`);
           return;
         }
@@ -3690,7 +3729,7 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
       const rebuildStart = rebuildOn ? start : replaces ? fork : undefined;
       // The source's versions already sit on the moved lower copy's commits, where the copy's own may conflict.
       const versionOf =
-        movedOn || needsLower || over
+        movedOn || needsLower || needsHigher || over
           ? new Map([...sameAs, ...sourceVersionOf])
           : sourceVersionOf;
       const replay = rebuildStart
@@ -3729,7 +3768,7 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
           ? ', off landed commits'
           : over
             ? `, off ${over}, whose source sits above it`
-            : needsLower
+            : needsLower || needsHigher
               ? `, which ${source} now needs`
               : '';
         const replaced = sourceVersionOf.size
@@ -3759,6 +3798,12 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
         for (const sha of superseded) console.log(droppedLine(sha));
         rebuilt.push(extracted);
         if (pushed) forcePushes.push(extracted);
+        // GitHub keeps a PR's base when its head is rebuilt onto another copy.
+        const pull = open?.get(extracted);
+        if (pull && rebuildOn && rebuildOn !== base && pull.base !== rebuildOn)
+          baseChanges.push(
+            `PR #${pull.number} (${extracted}): change its base from ${pull.base} to ${rebuildOn}`,
+          );
       } else good(`${label}  ${added}`);
       moves.push({ extracted, tip: replay.tip, oldTip });
       plannedTip.set(extracted, replay.tip);
@@ -3844,12 +3889,18 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
     console.log('\nTo bring origin in line:');
     for (const command of distinctCommands) console.log(`  ${command}`);
   };
+  const listBaseChanges = () => {
+    if (!baseChanges.length) return;
+    console.log('\nThen on GitHub, by hand:');
+    for (const change of baseChanges) console.log(`  ${change}`);
+  };
   // verify goes on to tidy after this, so a finding must not end the process there.
   if (!apply) {
     if (takeFirst) console.log(takeFirst);
-    else if (moves.length)
+    else if (moves.length) {
       console.log(`To do it: ${applyCommand}${findings ? ' -f' : ''}`);
-    else if (!findings && !landedOnly) listOriginCommands();
+      listBaseChanges();
+    } else if (!findings && !landedOnly) listOriginCommands();
     if (findings && !landedOnly) process.exit(1);
     return;
   }
@@ -3881,6 +3932,7 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
       git('branch', `--set-upstream-to=${remote}`, extracted);
   }
   listOriginCommands();
+  listBaseChanges();
 };
 
 type TakenBranch = {
