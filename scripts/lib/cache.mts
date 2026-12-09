@@ -21,7 +21,16 @@ const readCache = async <T,>(key: string) => {
   }
 };
 
-const writeCache = async <T,>(key: string, cached: Cached<T>) => {
+/** Returns the cached copy of `key` where `isFresh` accepts its fetch time, and otherwise undefined. */
+export const readFreshCache = async <T,>(
+  key: string,
+  isFresh: (fetchedAt: Date) => boolean,
+) => {
+  const cached = await readCache<T>(key);
+  return cached && isFresh(new Date(cached.fetchedAt)) ? cached : undefined;
+};
+
+export const writeCache = async <T,>(key: string, cached: Cached<T>) => {
   await mkdir(GITHUB_CACHE_DIR, { recursive: true });
   const partialPath = `${cachePath(key)}.${process.pid}.partial`;
   await writeFile(partialPath, JSON.stringify(cached));
@@ -40,8 +49,8 @@ export const cachedFetch = async <T,>(
   fetch: () => Promise<T>,
   { refresh = false, isFresh }: CacheUse,
 ): Promise<Cached<T>> => {
-  const cached = refresh ? undefined : await readCache<T>(key);
-  if (cached && isFresh(new Date(cached.fetchedAt))) {
+  const cached = refresh ? undefined : await readFreshCache<T>(key, isFresh);
+  if (cached) {
     return cached;
   }
 

@@ -20,12 +20,21 @@ const runGhOnce = async (args: string[]) => {
   }
 };
 
-/** Runs gh, and tries again where GitHub answers a large query with a 502 or an HTML error page. */
+const isRateLimited = (error: unknown) =>
+  error instanceof Error && /rate limit/i.test(error.message);
+
+/** Runs gh, and tries again where GitHub answers a large query with a 502 or an HTML error page, but never past a rate limit. */
 export const runGh = async (args: string[]) => {
   for (let attempt = 1; ; attempt++) {
     try {
       return await runGhOnce(args);
     } catch (error) {
+      if (isRateLimited(error)) {
+        throw new Error(
+          'GitHub refused further requests for now (rate limit). Wait a few minutes and try again; what was already fetched is cached.',
+          { cause: error },
+        );
+      }
       if (attempt >= GH_ATTEMPTS) {
         throw error;
       }

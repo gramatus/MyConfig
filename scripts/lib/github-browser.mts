@@ -11,6 +11,7 @@ import {
   KINDS,
   lastDays,
   loadDayActivity,
+  loadDaysActivity,
   parseDay,
   todayInOslo,
 } from './day-activity.mts';
@@ -36,7 +37,7 @@ import {
   pickAndOpen,
   type PickItem,
 } from './pick.mts';
-import { box, heading, paint, wait } from './run-log.mts';
+import { box, failed, heading, paint, wait } from './run-log.mts';
 
 export type BrowserStart =
   { view: 'home' } | { view: 'prs' } | { view: 'day'; date: string };
@@ -44,6 +45,8 @@ export type BrowserStart =
 type Session = {
   openPrs: OpenPrs;
   today: DayActivity;
+  /** A fetch that failed, shown once above the next menu instead of ending the program. */
+  failure?: string;
 };
 
 const ENTER_ALTERNATE_SCREEN = '\u001b[?1049h';
@@ -125,6 +128,10 @@ const drawStats = (session: Session) => {
 
 const drawView = (session: Session, title: string, detail?: string) => {
   drawStats(session);
+  if (session.failure) {
+    failed(session.failure);
+    session.failure = undefined;
+  }
   heading(title, detail);
 };
 
@@ -415,17 +422,27 @@ const reviewsMenu = async (session: Session) => {
   }
 };
 
-const loadDays = (dates: string[]) =>
-  wait('Collecting activity', async (update) => {
-    const days: DayActivity[] = [];
-    for (const date of dates) {
-      days.push(await loadDayActivity(date, update));
-    }
-    return days;
-  });
+/** Runs a fetch, and on failure records it on the session to show above the next menu, returning undefined. */
+const fetchOrRecordFailure = async <T,>(
+  session: Session,
+  fetch: () => Promise<T>,
+) => {
+  try {
+    return await fetch();
+  } catch (error) {
+    session.failure = (error as Error).message;
+    return undefined;
+  }
+};
 
 const showDays = async (session: Session, dates: string[], title: string) => {
-  const days = await loadDays(dates);
+  const days = await fetchOrRecordFailure(session, () =>
+    wait('Collecting activity', (update) => loadDaysActivity(dates, update)),
+  );
+  if (!days) {
+    return;
+  }
+
   const activities = days.flatMap((day) => day.activities);
   const oldestFetch = days.map((day) => day.fetchedAt).toSorted()[0] ?? '';
   await showList(
@@ -529,7 +546,10 @@ const homeMenu = async (session: Session) => {
     } else if (choice === 'done') {
       await doneWorkMenu(session);
     } else {
-      Object.assign(session, await loadSession(true));
+      const refreshed = await fetchOrRecordFailure(session, () =>
+        loadSession(true),
+      );
+      Object.assign(session, refreshed);
     }
   }
 };

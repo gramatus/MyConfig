@@ -1,6 +1,6 @@
-// Collects what you did on GitHub on one day in Norwegian time: commits, PRs, reviews, comments, branches and pushes.
+// Collects what you did on GitHub per day in Norwegian time: commits, PRs, reviews, comments, branches and pushes.
 
-import { cachedFetch } from './cache.mts';
+import { readFreshCache, writeCache } from './cache.mts';
 import { fetchViewerLogin, ghJson, ghJsonLines } from './github-api.mts';
 import { mapWithConcurrency, type Style } from './run-log.mts';
 
@@ -123,8 +123,9 @@ type GitHubEvent = {
   };
 };
 
-type DayWindow = {
-  date: string;
+type DaysWindow = {
+  firstDate: string;
+  lastDate: string;
   startMs: number;
   endMs: number;
   searchRange: string;
@@ -169,24 +170,25 @@ export const parseDay = (day: string | undefined) => {
   return undefined;
 };
 
-const dayWindow = (date: string): DayWindow => {
-  const offset = osloOffset(date);
-  const start = `${date}T00:00:00${offset}`;
-  const end = `${date}T23:59:59${offset}`;
+/** Spans Oslo midnight at the start of `firstDate` to midnight at the end of `lastDate`. */
+const daysWindow = (firstDate: string, lastDate: string): DaysWindow => {
+  const start = `${firstDate}T00:00:00${osloOffset(firstDate)}`;
+  const end = `${lastDate}T23:59:59${osloOffset(lastDate)}`;
   return {
-    date,
+    firstDate,
+    lastDate,
     startMs: Date.parse(start),
     endMs: Date.parse(end) + 1000,
     searchRange: `${start}..${end}`,
   };
 };
 
-const isInDay = (time: string, day: DayWindow) => {
+const isInDay = (time: string, day: DaysWindow) => {
   const ms = Date.parse(time);
   return ms >= day.startMs && ms < day.endMs;
 };
 
-const fetchCommits = async (login: string, day: DayWindow) => {
+const fetchCommits = async (login: string, day: DaysWindow) => {
   const commits = await ghJson<SearchedCommit[]>([
     'search',
     'commits',
@@ -209,7 +211,7 @@ const fetchCommits = async (login: string, day: DayWindow) => {
 const fetchCreated = async (
   what: 'prs' | 'issues',
   login: string,
-  day: DayWindow,
+  day: DaysWindow,
 ) => {
   const items = await ghJson<SearchedItem[]>([
     'search',
@@ -233,13 +235,13 @@ const fetchCreated = async (
 const reviewState = (state: string | undefined) =>
   state?.toLowerCase().replaceAll('_', ' ');
 
-/** Lists the reviews you submitted on the day, with their state, from every PR you reviewed that has changed since. */
-const fetchReviews = async (login: string, day: DayWindow) => {
+/** Lists the reviews you submitted in the window, with their state, from every PR you reviewed that has changed since. */
+const fetchReviews = async (login: string, day: DaysWindow) => {
   const reviewedPrs = await ghJson<SearchedItem[]>([
     'search',
     'prs',
     `--reviewed-by=${login}`,
-    `--updated=>=${day.date}`,
+    `--updated=>=${day.firstDate}`,
     '--limit',
     SEARCH_LIMIT,
     '--json',
@@ -343,7 +345,7 @@ const activityFromEvent = (event: GitHubEvent): Activity | undefined => {
   }
 };
 
-const fetchEvents = async (login: string, day: DayWindow) => {
+const fetchEvents = async (login: string, day: DaysWindow) => {
   const events = await ghJsonLines<GitHubEvent>([
     'api',
     '--paginate',
@@ -412,22 +414,27 @@ const foldBursts = (activities: Activity[]) => {
   return folded;
 };
 
-const downloadDayActivity = async (
-  day: DayWindow,
+/** Fetches every activity in the window with one call per source, so several days cost what one does. */
+const downloadActivities = async (
+  window: DaysWindow,
   onProgress: (status: string) => void,
 ) => {
   const login = await fetchViewerLogin();
   const sources = {
-    commits: fetchCommits(login, day),
-    PRs: fetchCreated('prs', login, day),
-    issues: fetchCreated('issues', login, day),
-    reviews: fetchReviews(login, day),
-    events: fetchEvents(login, day),
+    commits: fetchCommits(login, window),
+    PRs: fetchCreated('prs', login, window),
+    issues: fetchCreated('issues', login, window),
+    reviews: fetchReviews(login, window),
+    events: fetchEvents(login, window),
   };
+  const label =
+    window.firstDate === window.lastDate
+      ? window.firstDate
+      : `${window.firstDate} to ${window.lastDate}`;
   const pending = new Set(Object.keys(sources));
   const showPending = () =>
     onProgress(
-      `Collecting activity for ${day.date} · waiting for ${[...pending].join(', ')}`,
+      `Collecting activity for ${label} · waiting for ${[...pending].join(', ')}`,
     );
   showPending();
   const results = await Promise.all(
@@ -438,27 +445,79 @@ const downloadDayActivity = async (
       return found;
     }),
   );
-  return foldBursts(deduplicate(results.flat()));
+  return results.flat();
 };
 
-/** Loads one day's activity, from a cache that stays valid for good once the day is over and settled. */
+const activityCacheKey = (date: string) => `activity-${date}`;
+
+/** Accepts a cached day for good once it was fetched after the day settled, and otherwise only while recent. */
+const isDayCacheFresh = (date: string) => {
+  const dayEndMs = daysWindow(date, date).endMs;
+  return (cachedAt: Date) =>
+    cachedAt.getTime() >= dayEndMs + DAY_SETTLES_AFTER_MS ||
+    Date.now() - cachedAt.getTime() < UNFINISHED_DAY_MAX_AGE_MS;
+};
+
+/** Loads the activity of each date, fetching the days the cache lacks together in one window. */
+export const loadDaysActivity = async (
+  dates: string[],
+  onProgress: (status: string) => void,
+  { refresh = false } = {},
+): Promise<DayActivity[]> => {
+  const cachedDays = refresh
+    ? []
+    : await Promise.all(
+        dates.map((date) =>
+          readFreshCache<Activity[]>(
+            activityCacheKey(date),
+            isDayCacheFresh(date),
+          ),
+        ),
+      );
+  const loaded = new Map(
+    dates.flatMap((date, index) => {
+      const cached = cachedDays[index];
+      return cached
+        ? [
+            [
+              date,
+              { date, fetchedAt: cached.fetchedAt, activities: cached.data },
+            ],
+          ]
+        : [];
+    }),
+  );
+
+  const missingDates = dates.filter((date) => !loaded.has(date)).toSorted();
+  if (missingDates.length > 0) {
+    const fetchedAt = new Date().toISOString();
+    const fetched = await downloadActivities(
+      daysWindow(missingDates[0], missingDates[missingDates.length - 1]),
+      onProgress,
+    );
+    for (const date of missingDates) {
+      const activities = foldBursts(
+        deduplicate(
+          fetched.filter(
+            (activity) => osloDate(Date.parse(activity.time)) === date,
+          ),
+        ),
+      );
+      await writeCache(activityCacheKey(date), { fetchedAt, data: activities });
+      loaded.set(date, { date, fetchedAt, activities });
+    }
+  }
+
+  return dates.flatMap((date) => loaded.get(date) ?? []);
+};
+
 export const loadDayActivity = async (
   date: string,
   onProgress: (status: string) => void,
   { refresh = false } = {},
 ): Promise<DayActivity> => {
-  const day = dayWindow(date);
-  const { fetchedAt, data } = await cachedFetch(
-    `activity-${date}`,
-    () => downloadDayActivity(day, onProgress),
-    {
-      refresh,
-      isFresh: (cachedAt) =>
-        cachedAt.getTime() >= day.endMs + DAY_SETTLES_AFTER_MS ||
-        Date.now() - cachedAt.getTime() < UNFINISHED_DAY_MAX_AGE_MS,
-    },
-  );
-  return { date, fetchedAt, activities: data };
+  const [day] = await loadDaysActivity([date], onProgress, { refresh });
+  return day;
 };
 
 /** Counts the activities of each kind, the most frequent first, leaving out kinds with none. */
