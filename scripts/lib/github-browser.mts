@@ -37,7 +37,7 @@ import {
   pickAndOpen,
   type PickItem,
 } from './pick.mts';
-import { box, failed, heading, paint, wait } from './run-log.mts';
+import { box, failed, paint, wait } from './run-log.mts';
 
 export type BrowserStart =
   { view: 'home' } | { view: 'prs' } | { view: 'day'; date: string };
@@ -108,7 +108,7 @@ const activitySummary = (activities: Activity[]) =>
         .map(({ kind, count: kindCount }) =>
           paint(
             KINDS[kind].style,
-            `${kindCount} ${kindCount === 1 ? KINDS[kind].label : KINDS[kind].plural}`,
+            `${KINDS[kind].marker} ${kindCount} ${kindCount === 1 ? KINDS[kind].label : KINDS[kind].plural}`,
           ),
         )
         .join(paint('dim', ' · '));
@@ -126,13 +126,16 @@ const drawStats = (session: Session) => {
   );
 };
 
-const drawView = (session: Session, title: string, detail?: string) => {
+/** Redraws the stats with a view title under them; `styledDetail` keeps its own colours, unlike run-log's dimmed heading detail. */
+const drawView = (session: Session, title: string, styledDetail?: string) => {
   drawStats(session);
   if (session.failure) {
     failed(session.failure);
     session.failure = undefined;
   }
-  heading(title, detail);
+  console.log(
+    `\n${paint('bold', title)}${styledDetail ? `  ${styledDetail}` : ''}`,
+  );
 };
 
 type MenuChoice<Value> = {
@@ -245,11 +248,11 @@ const showList = (
   session: Session,
   title: string,
   items: PickItem[],
-  detail = String(items.length),
+  styledDetail = paint('dim', String(items.length)),
 ) =>
   pickAndOpen('Open', items, {
     pageSize: listRows(),
-    redraw: () => drawView(session, title, detail),
+    redraw: () => drawView(session, title, styledDetail),
   });
 
 const showStagedPrs = (session: Session, title: string, prs: StagedPr[]) =>
