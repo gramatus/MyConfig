@@ -41,7 +41,7 @@ import {
   STAGES,
 } from './open-prs.mts';
 import {
-  abortOnEscape,
+  abortOnBack,
   isPromptAborted,
   isPromptExited,
   pickAndOpen,
@@ -201,20 +201,30 @@ type MenuChoice<Value> = {
   disabled?: boolean | string;
 };
 
-/** Shows a numbered menu under the stats, and returns the choice, or undefined on Esc. */
+const hasSelectableChoice = <Value,>(
+  choices: (MenuChoice<Value> | Separator)[],
+) =>
+  choices.some((choice) => !(choice instanceof Separator) && !choice.disabled);
+
+/** Shows a numbered menu under the stats, and returns the choice, or undefined on Esc or Back. */
 const menu = async <Value,>(
   session: Session,
   title: string,
-  choices: (MenuChoice<Value> | Separator)[],
+  menuChoices: (MenuChoice<Value> | Separator)[],
 ) => {
+  // select throws when no choice can be chosen, as when the filters leave nothing.
+  const choices: (MenuChoice<Value | undefined> | Separator)[] =
+    hasSelectableChoice(menuChoices)
+      ? menuChoices
+      : [...menuChoices, new Separator(), { name: '← Back', value: undefined }];
   drawView(session, title);
-  const escape = abortOnEscape();
+  const escape = abortOnBack();
   try {
     return await select(
       {
         message: paint(
           'gray',
-          '(arrows or a number, Enter to choose, Esc to go back)',
+          '(arrows or a number, Enter to choose, Esc or Backspace to go back)',
         ),
         choices,
         pageSize: listRows(),
@@ -516,12 +526,17 @@ const showDays = async (session: Session, dates: string[], title: string) => {
 };
 
 const askForDay = async () => {
-  const escape = abortOnEscape();
+  let typed = '';
+  const escape = abortOnBack({ canBackspaceGoBack: () => !typed });
   try {
     const answer = await input(
       {
         message: 'Which day? (YYYY-MM-DD, yesterday or -<days>)',
         validate: (text) => (parseDay(text) ? true : 'That is not a day.'),
+        transformer: (text) => {
+          typed = text;
+          return text;
+        },
         theme: MENU_THEME,
       },
       { signal: escape.signal },
@@ -578,13 +593,13 @@ const doneWorkMenu = async (session: Session) => {
 /** Lets you toggle the scopes and the core-team filter, and saves the choice for later runs; Esc keeps the old one. */
 const filtersMenu = async (session: Session) => {
   drawView(session, 'Filters');
-  const escape = abortOnEscape();
+  const escape = abortOnBack();
   try {
     const chosen = await checkbox(
       {
         message: paint(
           'gray',
-          '(space to toggle, Enter to save, Esc to go back)',
+          '(space to toggle, Enter to save, Esc or Backspace to go back)',
         ),
         choices: [
           ...SCOPE_ORDER.map((scope) => ({

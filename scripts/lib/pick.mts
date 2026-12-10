@@ -21,7 +21,7 @@ export const PICKER_THEME = {
   },
 };
 
-/** Says whether a prompt ended because the person pressed Esc, which means "go back". */
+/** Says whether a prompt ended because the person pressed Esc or Backspace, which means "go back". */
 export const isPromptAborted = (error: unknown) =>
   error instanceof Error && error.name === 'AbortPromptError';
 
@@ -29,12 +29,22 @@ export const isPromptAborted = (error: unknown) =>
 export const isPromptExited = (error: unknown) =>
   error instanceof Error && error.name === 'ExitPromptError';
 
-/** Aborts the running prompt on Esc, which inquirer itself leaves alone. */
-export const abortOnEscape = () => {
+export type BackKeyOptions = {
+  /** Asked on each Backspace, before the prompt handles it; a prompt with text to delete answers false while it has some. */
+  canBackspaceGoBack?: () => boolean;
+};
+
+/** Aborts the running prompt on Esc, and on Backspace where allowed, which inquirer itself leaves alone. */
+export const abortOnBack = ({
+  canBackspaceGoBack = () => true,
+}: BackKeyOptions = {}) => {
   const controller = new AbortController();
   emitKeypressEvents(process.stdin);
   const onKeypress = (_: string, key: { name?: string } | undefined) => {
-    if (key?.name === 'escape') {
+    const isBack =
+      key?.name === 'escape' ||
+      (key?.name === 'backspace' && canBackspaceGoBack());
+    if (isBack) {
       controller.abort();
     }
   };
@@ -63,7 +73,7 @@ export type PickOptions = {
   redraw?: () => void;
 };
 
-/** Shows `items` in a picker that narrows as you type, opens each one you pick, and returns on Esc; Ctrl+C throws. */
+/** Shows `items` in a picker that narrows as you type, opens each one you pick, and returns on Esc or on Backspace with no filter; Ctrl+C throws. */
 export const pickAndOpen = async (
   message: string,
   items: PickItem[],
@@ -77,11 +87,11 @@ export const pickAndOpen = async (
   let lastOpenedIndex: number | undefined;
   for (;;) {
     redraw?.();
-    const escape = abortOnEscape();
+    const escape = abortOnBack({ canBackspaceGoBack: () => !lastTerm });
     try {
       lastOpenedIndex = await search(
         {
-          message: `${message} ${paint('gray', '(type to narrow, Enter to open, Esc to go back)')}`,
+          message: `${message} ${paint('gray', '(type to narrow, Enter to open, Esc or Backspace to go back)')}`,
           pageSize,
           theme: PICKER_THEME,
           default: lastOpenedIndex,
