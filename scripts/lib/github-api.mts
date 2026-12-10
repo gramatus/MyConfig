@@ -3,8 +3,9 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
+import { HOME_ORG } from './github-settings.mts';
+
 const GH_ATTEMPTS = 3;
-const HOME_OWNER = 'helse-sorost';
 
 const runGhOnce = async (args: string[]) => {
   try {
@@ -56,5 +57,5 @@ export const fetchViewerLogin = () => runGh(['api', 'user', '--jq', '.login']);
 /** Returns `owner/name`, or just `name` for a repository in the home organisation. */
 export const repoLabel = (nameWithOwner: string) => {
   const [owner, name] = nameWithOwner.split('/');
-  return owner === HOME_OWNER ? name : nameWithOwner;
+  return owner === HOME_ORG ? name : nameWithOwner;
 };

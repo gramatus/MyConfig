@@ -1,7 +1,17 @@
 // The interactive GitHub browser: a stats header that stays on screen, menus in gnist-cli's style, and pickers that open items.
 
-import { input, select, Separator } from '@inquirer/prompts';
+import { checkbox, input, select, Separator } from '@inquirer/prompts';
 
+import {
+  type BrowserFilters,
+  filterActivities,
+  filterOpenPrs,
+  loadBrowserFilters,
+  loadCoreTeamLogins,
+  saveBrowserFilters,
+  SCOPE_ORDER,
+  SCOPES,
+} from './browser-filters.mts';
 import { fetchedAgo } from './cache.mts';
 import {
   type Activity,
@@ -45,6 +55,8 @@ export type BrowserStart =
 type Session = {
   openPrs: OpenPrs;
   today: DayActivity;
+  filters: BrowserFilters;
+  coreTeamLogins: ReadonlySet<string>;
   /** A fetch that failed, shown once above the next menu instead of ending the program. */
   failure?: string;
 };
@@ -54,7 +66,7 @@ const LEAVE_ALTERNATE_SCREEN = '\u001b[?1049l';
 const CLEAR_SCREEN = '\u001b[2J\u001b[H';
 const DEFAULT_TERMINAL_ROWS = 40;
 // The stats box, a view heading and the prompt's own lines take about this many rows.
-const ROWS_ABOVE_AND_BELOW_LIST = 13;
+const ROWS_ABOVE_AND_BELOW_LIST = 14;
 const MIN_LIST_ROWS = 5;
 const WEEK_DAYS = 7;
 
@@ -69,6 +81,14 @@ const MENU_THEME = {
   indexMode: 'number',
 } as const;
 
+const CHECKBOX_THEME = {
+  prefix: MENU_THEME.prefix,
+  icon: { checked: paint('green', '[X]'), unchecked: '[ ]', cursor: '>' },
+  style: { highlight: MENU_THEME.style.highlight },
+} as const;
+
+const CORE_TEAMS_ONLY_CHOICE = 'coreTeamsOnly';
+
 const listRows = () =>
   Math.max(
     MIN_LIST_ROWS,
@@ -78,7 +98,28 @@ const listRows = () =>
 const count = (value: number, style: Parameters<typeof paint>[0]) =>
   value === 0 ? paint('dim', '0') : paint(style, String(value));
 
-const prStatsLine = ({ authored }: OpenPrs) => {
+/** Returns what the session's filters let through, and how many PRs and activities they hide. */
+const visibleWork = (session: Session) => {
+  const { authored, reviewRequests } = filterOpenPrs(
+    session.openPrs,
+    session.filters,
+    session.coreTeamLogins,
+  );
+  const todayActivities = filterActivities(
+    session.today.activities,
+    session.filters,
+  );
+  const hiddenCount =
+    session.openPrs.authored.length -
+    authored.length +
+    session.openPrs.reviewRequests.length -
+    reviewRequests.length +
+    session.today.activities.length -
+    todayActivities.length;
+  return { authored, reviewRequests, todayActivities, hiddenCount };
+};
+
+const prStatsLine = (authored: StagedPr[]) => {
   const inStage = STAGE_ORDER.map((stage) => {
     const { marker, heading: stageHeading, style } = STAGES[stage];
     const stageCount = authored.filter((staged) => staged.stage === stage);
@@ -88,7 +129,10 @@ const prStatsLine = ({ authored }: OpenPrs) => {
   return `${paint('bold', 'Your PRs ')}  ${paint('bold', String(authored.length))} open  ${inStage.join('  ')}  ${paint('dim', `· ${staleCount} stale`)}`;
 };
 
-const reviewStatsLine = ({ reviewRequests, botReviewCount }: OpenPrs) => {
+const reviewStatsLine = (
+  reviewRequests: ReviewPr[],
+  botReviewCount: number,
+) => {
   const forYou = reviewRequests.filter(
     (review) => review.isRequestedFromViewer,
   );
@@ -113,14 +157,26 @@ const activitySummary = (activities: Activity[]) =>
         )
         .join(paint('dim', ' · '));
 
+const checkboxLabel = (isOn: boolean, label: string) =>
+  isOn ? `${paint('green', '[X]')} ${label}` : paint('dim', `[ ] ${label}`);
+
+const filterStatsLine = (filters: BrowserFilters, hiddenCount: number) =>
+  [
+    `${paint('bold', 'Filters  ')}  ${SCOPE_ORDER.map((scope) => checkboxLabel(filters.scopes.includes(scope), SCOPES[scope])).join('  ')}`,
+    checkboxLabel(filters.coreTeamsOnly, 'core-team reviews only'),
+    paint('dim', `${hiddenCount} hidden`),
+  ].join(paint('dim', ' · '));
+
 const drawStats = (session: Session) => {
+  const visible = visibleWork(session);
   process.stdout.write(CLEAR_SCREEN);
   box(
     `GitHub · ${session.openPrs.viewerLogin} · PRs fetched ${fetchedAgo(session.openPrs.fetchedAt)}`,
     [
-      prStatsLine(session.openPrs),
-      reviewStatsLine(session.openPrs),
-      `${paint('bold', 'Today    ')}  ${activitySummary(session.today.activities)}`,
+      prStatsLine(visible.authored),
+      reviewStatsLine(visible.reviewRequests, session.openPrs.botReviewCount),
+      `${paint('bold', 'Today    ')}  ${activitySummary(visible.todayActivities)}`,
+      filterStatsLine(session.filters, visible.hiddenCount),
     ],
     'dim',
   );
@@ -259,7 +315,7 @@ const showStagedPrs = (session: Session, title: string, prs: StagedPr[]) =>
   showList(session, title, prs.map(stagedPrItem));
 
 const problemMenu = async (session: Session) => {
-  const needingALook = session.openPrs.authored.filter(
+  const needingALook = visibleWork(session).authored.filter(
     (staged) => staged.stage === 'needsAction',
   );
   for (;;) {
@@ -293,7 +349,7 @@ const problemMenu = async (session: Session) => {
 
 const repositoryMenu = async (session: Session) => {
   const prsByRepo = new Map<string, StagedPr[]>();
-  for (const staged of session.openPrs.authored) {
+  for (const staged of visibleWork(session).authored) {
     const repo = staged.pr.repository.nameWithOwner;
     prsByRepo.set(repo, [...(prsByRepo.get(repo) ?? []), staged]);
   }
@@ -328,7 +384,7 @@ const repositoryMenu = async (session: Session) => {
 
 const prsMenu = async (session: Session) => {
   for (;;) {
-    const { authored } = session.openPrs;
+    const { authored } = visibleWork(session);
     const inStage = (stage: Stage) =>
       authored.filter((staged) => staged.stage === stage);
     const stale = authored.filter(({ pr }) => isStale(pr));
@@ -389,7 +445,7 @@ const prsMenu = async (session: Session) => {
 
 const reviewsMenu = async (session: Session) => {
   for (;;) {
-    const { reviewRequests } = session.openPrs;
+    const { reviewRequests } = visibleWork(session);
     const forYou = reviewRequests.filter(
       (review) => review.isRequestedFromViewer,
     );
@@ -446,7 +502,10 @@ const showDays = async (session: Session, dates: string[], title: string) => {
     return;
   }
 
-  const activities = days.flatMap((day) => day.activities);
+  const activities = filterActivities(
+    days.flatMap((day) => day.activities),
+    session.filters,
+  );
   const oldestFetch = days.map((day) => day.fetchedAt).toSorted()[0] ?? '';
   await showList(
     session,
@@ -483,7 +542,7 @@ const doneWorkMenu = async (session: Session) => {
     const [yesterday, today] = lastDays(2);
     const choice = await menu(session, 'Done work', [
       {
-        name: `Today  ${paint('dim', String(session.today.activities.length))}`,
+        name: `Today  ${paint('dim', String(visibleWork(session).todayActivities.length))}`,
         value: 'today',
       },
       { name: 'Yesterday', value: 'yesterday' },
@@ -516,13 +575,61 @@ const doneWorkMenu = async (session: Session) => {
   }
 };
 
+/** Lets you toggle the scopes and the core-team filter, and saves the choice for later runs; Esc keeps the old one. */
+const filtersMenu = async (session: Session) => {
+  drawView(session, 'Filters');
+  const escape = abortOnEscape();
+  try {
+    const chosen = await checkbox(
+      {
+        message: paint(
+          'gray',
+          '(space to toggle, Enter to save, Esc to go back)',
+        ),
+        choices: [
+          ...SCOPE_ORDER.map((scope) => ({
+            name: SCOPES[scope],
+            value: scope,
+            checked: session.filters.scopes.includes(scope),
+          })),
+          new Separator(),
+          {
+            name: 'core-team reviews only',
+            value: CORE_TEAMS_ONLY_CHOICE,
+            checked: session.filters.coreTeamsOnly,
+            description: 'review requests from core teams, or asked of you',
+          },
+        ],
+        validate: (selected) =>
+          selected.some(({ value }) => value !== CORE_TEAMS_ONLY_CHOICE) ||
+          'Choose at least one scope.',
+        theme: CHECKBOX_THEME,
+      },
+      { signal: escape.signal },
+    );
+    session.filters = {
+      scopes: SCOPE_ORDER.filter((scope) => chosen.includes(scope)),
+      coreTeamsOnly: chosen.includes(CORE_TEAMS_ONLY_CHOICE),
+    };
+    await saveBrowserFilters(session.filters);
+  } catch (error) {
+    if (!isPromptAborted(error)) {
+      throw error;
+    }
+  } finally {
+    escape.stop();
+  }
+};
+
 const loadSession = (refresh: boolean): Promise<Session> =>
   wait('Loading your GitHub data', async (update) => {
-    const [openPrs, today] = await Promise.all([
+    const [openPrs, today, filters, coreTeamLogins] = await Promise.all([
       loadOpenPrs(update, { refresh }),
       loadDayActivity(todayInOslo(), () => {}, { refresh }),
+      loadBrowserFilters(),
+      loadCoreTeamLogins({ refresh }),
     ]);
-    return { openPrs, today };
+    return { openPrs, today, filters, coreTeamLogins };
   });
 
 const homeMenu = async (session: Session) => {
@@ -531,6 +638,7 @@ const homeMenu = async (session: Session) => {
       { name: 'My open PRs…', value: 'prs' },
       { name: 'Reviews…', value: 'reviews' },
       { name: 'Done work…', value: 'done' },
+      { name: 'Filters…', value: 'filters' },
       new Separator(),
       {
         name: `↻ Refresh`,
@@ -548,6 +656,8 @@ const homeMenu = async (session: Session) => {
       await reviewsMenu(session);
     } else if (choice === 'done') {
       await doneWorkMenu(session);
+    } else if (choice === 'filters') {
+      await filtersMenu(session);
     } else {
       const refreshed = await fetchOrRecordFailure(session, () =>
         loadSession(true),
