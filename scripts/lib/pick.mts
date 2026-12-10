@@ -29,18 +29,37 @@ export const isPromptAborted = (error: unknown) =>
 export const isPromptExited = (error: unknown) =>
   error instanceof Error && error.name === 'ExitPromptError';
 
+/** A Ctrl key that leaves the prompt so its owner can run `run`, then show the prompt again. */
+export type PromptShortcut = {
+  /** The letter as readline names it, such as `f` for Ctrl+F. */
+  ctrlKey: string;
+  hint: string;
+  run: () => Promise<void>;
+};
+
 export type BackKeyOptions = {
   /** Asked on each Backspace, before the prompt handles it; a prompt with text to delete answers false while it has some. */
   canBackspaceGoBack?: () => boolean;
+  shortcut?: PromptShortcut;
 };
 
-/** Aborts the running prompt on Esc, and on Backspace where allowed, which inquirer itself leaves alone. */
+type Keypress = { name?: string; ctrl?: boolean } | undefined;
+
+/** Aborts the running prompt on Esc, on Backspace where allowed and on the shortcut, which inquirer itself leaves alone. */
 export const abortOnBack = ({
   canBackspaceGoBack = () => true,
+  shortcut,
 }: BackKeyOptions = {}) => {
   const controller = new AbortController();
+  let isShortcutPressed = false;
   emitKeypressEvents(process.stdin);
-  const onKeypress = (_: string, key: { name?: string } | undefined) => {
+  const onKeypress = (_: string, key: Keypress) => {
+    if (shortcut && key?.ctrl && key.name === shortcut.ctrlKey) {
+      isShortcutPressed = true;
+      controller.abort();
+      return;
+    }
+
     const isBack =
       key?.name === 'escape' ||
       (key?.name === 'backspace' && canBackspaceGoBack());
@@ -52,8 +71,13 @@ export const abortOnBack = ({
   return {
     signal: controller.signal,
     stop: () => process.stdin.off('keypress', onKeypress),
+    wasShortcutPressed: () => isShortcutPressed,
   };
 };
+
+/** Returns the gray key hint a prompt shows, with the shortcut's hint added where it has one. */
+export const keyHint = (keys: string, shortcut?: PromptShortcut) =>
+  paint('gray', `(${[keys, shortcut?.hint].filter(Boolean).join(', ')})`);
 
 const searchableText = (item: PickItem) =>
   stripVTControlCharacters(
@@ -69,15 +93,16 @@ const itemsMatching = (items: PickItem[], term: string | undefined) => {
 
 export type PickOptions = {
   pageSize?: number;
-  /** Draws what goes above the picker, before it first shows and again after each item is opened. */
+  /** Draws what goes above the picker, before it first shows and again each time it comes back. */
   redraw?: () => void;
+  shortcut?: PromptShortcut;
 };
 
-/** Shows `items` in a picker that narrows as you type, opens each one you pick, and returns on Esc or on Backspace with no filter; Ctrl+C throws. */
+/** Shows the items in a picker that narrows as you type, opens each one you pick, and returns on Esc or on Backspace with no filter; Ctrl+C throws. */
 export const pickAndOpen = async (
   message: string,
-  items: PickItem[],
-  { pageSize = DEFAULT_PICKER_PAGE_SIZE, redraw }: PickOptions = {},
+  currentItems: () => PickItem[],
+  { pageSize = DEFAULT_PICKER_PAGE_SIZE, redraw, shortcut }: PickOptions = {},
 ) => {
   if (!process.stdin.isTTY) {
     throw new Error('Picking needs a terminal to type in.');
@@ -87,11 +112,15 @@ export const pickAndOpen = async (
   let lastOpenedIndex: number | undefined;
   for (;;) {
     redraw?.();
-    const escape = abortOnBack({ canBackspaceGoBack: () => !lastTerm });
+    const items = currentItems();
+    const escape = abortOnBack({
+      canBackspaceGoBack: () => !lastTerm,
+      shortcut,
+    });
     try {
       lastOpenedIndex = await search(
         {
-          message: `${message} ${paint('gray', '(type to narrow, Enter to open, Esc or Backspace to go back)')}`,
+          message: `${message} ${keyHint('type to narrow, Enter to open, Esc or Backspace to go back', shortcut)}`,
           pageSize,
           theme: PICKER_THEME,
           default: lastOpenedIndex,
@@ -109,12 +138,20 @@ export const pickAndOpen = async (
       );
       await openInBrowser(items[lastOpenedIndex].url);
     } catch (error) {
-      if (isPromptAborted(error)) {
+      if (!isPromptAborted(error)) {
+        throw error;
+      }
+      if (!escape.wasShortcutPressed()) {
         return;
       }
-      throw error;
     } finally {
       escape.stop();
+    }
+
+    if (shortcut && escape.wasShortcutPressed()) {
+      await shortcut.run();
+      // The shortcut may change the items, so an old index can point at another one.
+      lastOpenedIndex = undefined;
     }
   }
 };

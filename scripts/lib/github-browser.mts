@@ -44,8 +44,10 @@ import {
   abortOnBack,
   isPromptAborted,
   isPromptExited,
+  keyHint,
   pickAndOpen,
   type PickItem,
+  type PromptShortcut,
 } from './pick.mts';
 import { box, failed, paint, wait } from './run-log.mts';
 
@@ -206,7 +208,15 @@ const hasSelectableChoice = <Value,>(
 ) =>
   choices.some((choice) => !(choice instanceof Separator) && !choice.disabled);
 
-/** Shows a numbered menu under the stats, and returns the choice, or undefined on Esc or Back. */
+const FILTERS_CHANGED = Symbol('filters changed');
+
+const filtersShortcut = (session: Session): PromptShortcut => ({
+  ctrlKey: 'f',
+  hint: 'Ctrl+F filters',
+  run: () => filtersMenu(session),
+});
+
+/** Shows a numbered menu under the stats, and returns the choice, undefined on Esc or Back, or FILTERS_CHANGED after Ctrl+F. */
 const menu = async <Value,>(
   session: Session,
   title: string,
@@ -217,14 +227,15 @@ const menu = async <Value,>(
     hasSelectableChoice(menuChoices)
       ? menuChoices
       : [...menuChoices, new Separator(), { name: '← Back', value: undefined }];
+  const shortcut = filtersShortcut(session);
   drawView(session, title);
-  const escape = abortOnBack();
+  const escape = abortOnBack({ shortcut });
   try {
     return await select(
       {
-        message: paint(
-          'gray',
-          '(arrows or a number, Enter to choose, Esc or Backspace to go back)',
+        message: keyHint(
+          'arrows or a number, Enter to choose, Esc or Backspace to go back',
+          shortcut,
         ),
         choices,
         pageSize: listRows(),
@@ -233,13 +244,18 @@ const menu = async <Value,>(
       { signal: escape.signal },
     );
   } catch (error) {
-    if (isPromptAborted(error)) {
+    if (!isPromptAborted(error)) {
+      throw error;
+    }
+    if (!escape.wasShortcutPressed()) {
       return undefined;
     }
-    throw error;
   } finally {
     escape.stop();
   }
+
+  await shortcut.run();
+  return FILTERS_CHANGED;
 };
 
 const countedChoice = <Value,>(
@@ -310,63 +326,84 @@ const activityItem = (activity: Activity, withDay: boolean): PickItem => {
   };
 };
 
+/** Shows a picker that reads its items and detail again each time it comes back, so a filter change shows at once. */
 const showList = (
   session: Session,
   title: string,
-  items: PickItem[],
-  styledDetail = paint('dim', String(items.length)),
+  currentItems: () => PickItem[],
+  currentDetail = () => paint('dim', String(currentItems().length)),
 ) =>
-  pickAndOpen('Open', items, {
+  pickAndOpen('Open', currentItems, {
     pageSize: listRows(),
-    redraw: () => drawView(session, title, styledDetail),
+    redraw: () => drawView(session, title, currentDetail()),
+    shortcut: filtersShortcut(session),
   });
 
-const showStagedPrs = (session: Session, title: string, prs: StagedPr[]) =>
-  showList(session, title, prs.map(stagedPrItem));
+const showStagedPrs = (
+  session: Session,
+  title: string,
+  currentPrs: () => StagedPr[],
+) => showList(session, title, () => currentPrs().map(stagedPrItem));
 
-const problemMenu = async (session: Session) => {
-  const needingALook = visibleWork(session).authored.filter(
+const needingALook = (session: Session) =>
+  visibleWork(session).authored.filter(
     (staged) => staged.stage === 'needsAction',
   );
+
+const withProblem = (session: Session, problem: Problem) =>
+  needingALook(session).filter((staged) => staged.problems.includes(problem));
+
+const prsByRepo = (session: Session) => {
+  const byRepo = new Map<string, StagedPr[]>();
+  for (const staged of visibleWork(session).authored) {
+    const repo = staged.pr.repository.nameWithOwner;
+    byRepo.set(repo, [...(byRepo.get(repo) ?? []), staged]);
+  }
+  return byRepo;
+};
+
+const prsInRepo = (session: Session, repo: string) =>
+  (prsByRepo(session).get(repo) ?? []).toSorted(
+    (a, b) => STAGE_ORDER.indexOf(a.stage) - STAGE_ORDER.indexOf(b.stage),
+  );
+
+const problemMenu = async (session: Session) => {
   for (;;) {
-    const withProblem = (problem: Problem) =>
-      needingALook.filter((staged) => staged.problems.includes(problem));
     const choice = await menu<Problem | 'all'>(
       session,
       'PRs that need a look',
       [
-        countedChoice('All of them', 'all', needingALook.length),
+        countedChoice('All of them', 'all', needingALook(session).length),
         new Separator(),
         ...(Object.keys(PROBLEMS) as Problem[]).map((problem) =>
           countedChoice(
             PROBLEMS[problem],
             problem,
-            withProblem(problem).length,
+            withProblem(session, problem).length,
           ),
         ),
       ],
     );
+    if (choice === FILTERS_CHANGED) {
+      continue;
+    }
     if (choice === undefined) {
       return;
     }
     await showStagedPrs(
       session,
       choice === 'all' ? 'PRs that need a look' : PROBLEMS[choice],
-      choice === 'all' ? needingALook : withProblem(choice),
+      () =>
+        choice === 'all' ? needingALook(session) : withProblem(session, choice),
     );
   }
 };
 
 const repositoryMenu = async (session: Session) => {
-  const prsByRepo = new Map<string, StagedPr[]>();
-  for (const staged of visibleWork(session).authored) {
-    const repo = staged.pr.repository.nameWithOwner;
-    prsByRepo.set(repo, [...(prsByRepo.get(repo) ?? []), staged]);
-  }
-  const busiestFirst = [...prsByRepo].toSorted(
-    ([, a], [, b]) => b.length - a.length,
-  );
   for (;;) {
+    const busiestFirst = [...prsByRepo(session)].toSorted(
+      ([, a], [, b]) => b.length - a.length,
+    );
     const repo = await menu(
       session,
       'Your open PRs by repository',
@@ -382,13 +419,15 @@ const repositoryMenu = async (session: Session) => {
         ),
       ),
     );
+    if (repo === FILTERS_CHANGED) {
+      continue;
+    }
     if (repo === undefined) {
       return;
     }
-    const inRepo = (prsByRepo.get(repo) ?? []).toSorted(
-      (a, b) => STAGE_ORDER.indexOf(a.stage) - STAGE_ORDER.indexOf(b.stage),
+    await showStagedPrs(session, repoLabel(repo), () =>
+      prsInRepo(session, repo),
     );
-    await showStagedPrs(session, repoLabel(repo), inRepo);
   }
 };
 
@@ -436,6 +475,9 @@ const prsMenu = async (session: Session) => {
         { name: 'By repository…', value: 'byRepo' },
       ],
     );
+    if (choice === FILTERS_CHANGED) {
+      continue;
+    }
     if (choice === undefined) {
       return;
     }
@@ -444,49 +486,66 @@ const prsMenu = async (session: Session) => {
     } else if (choice === 'byRepo') {
       await repositoryMenu(session);
     } else if (choice === 'all') {
-      await showStagedPrs(session, 'All your open PRs', authored);
+      await showStagedPrs(
+        session,
+        'All your open PRs',
+        () => visibleWork(session).authored,
+      );
     } else if (choice === 'stale') {
-      await showStagedPrs(session, 'Your stale PRs', stale);
+      await showStagedPrs(session, 'Your stale PRs', () =>
+        visibleWork(session).authored.filter(({ pr }) => isStale(pr)),
+      );
     } else {
-      await showStagedPrs(session, STAGES[choice].heading, inStage(choice));
+      await showStagedPrs(session, STAGES[choice].heading, () =>
+        visibleWork(session).authored.filter(
+          (staged) => staged.stage === choice,
+        ),
+      );
     }
   }
 };
 
+const reviewLists = (session: Session) => {
+  const { reviewRequests } = visibleWork(session);
+  const forYou = reviewRequests.filter(
+    (review) => review.isRequestedFromViewer,
+  );
+  return {
+    now: {
+      title: 'PRs you can review now',
+      reviews: forYou.filter((review) => review.isReviewableNow),
+    },
+    you: { title: 'Review requests asked of you', reviews: forYou },
+    teams: {
+      title: "Your teams' review requests",
+      reviews: reviewRequests.filter((review) => !review.isRequestedFromViewer),
+    },
+    all: { title: 'All review requests', reviews: reviewRequests },
+  };
+};
+
 const reviewsMenu = async (session: Session) => {
   for (;;) {
-    const { reviewRequests } = visibleWork(session);
-    const forYou = reviewRequests.filter(
-      (review) => review.isRequestedFromViewer,
-    );
-    const reviewableNow = forYou.filter((review) => review.isReviewableNow);
-    const forTeams = reviewRequests.filter(
-      (review) => !review.isRequestedFromViewer,
-    );
-    const lists = {
-      now: { title: 'PRs you can review now', reviews: reviewableNow },
-      you: { title: 'Review requests asked of you', reviews: forYou },
-      teams: { title: "Your teams' review requests", reviews: forTeams },
-      all: { title: 'All review requests', reviews: reviewRequests },
-    };
+    const lists = reviewLists(session);
     const choice = await menu<keyof typeof lists>(session, 'Reviews', [
       countedChoice(
         'You can review now',
         'now',
-        reviewableNow.length,
+        lists.now.reviews.length,
         'asked of you, checks green, no conflicts',
       ),
-      countedChoice('Asked of you', 'you', forYou.length),
-      countedChoice('For your teams', 'teams', forTeams.length),
-      countedChoice('All', 'all', reviewRequests.length),
+      countedChoice('Asked of you', 'you', lists.you.reviews.length),
+      countedChoice('For your teams', 'teams', lists.teams.reviews.length),
+      countedChoice('All', 'all', lists.all.reviews.length),
     ]);
+    if (choice === FILTERS_CHANGED) {
+      continue;
+    }
     if (choice === undefined) {
       return;
     }
-    await showList(
-      session,
-      lists[choice].title,
-      lists[choice].reviews.map(reviewItem),
+    await showList(session, lists[choice].title, () =>
+      reviewLists(session)[choice].reviews.map(reviewItem),
     );
   }
 };
@@ -512,16 +571,19 @@ const showDays = async (session: Session, dates: string[], title: string) => {
     return;
   }
 
-  const activities = filterActivities(
-    days.flatMap((day) => day.activities),
-    session.filters,
-  );
+  const allActivities = days.flatMap((day) => day.activities);
+  const visibleActivities = () =>
+    filterActivities(allActivities, session.filters);
   const oldestFetch = days.map((day) => day.fetchedAt).toSorted()[0] ?? '';
   await showList(
     session,
     title,
-    activities.map((activity) => activityItem(activity, dates.length > 1)),
-    `${activitySummary(activities)}  ${paint('dim', `· fetched ${fetchedAgo(oldestFetch)}`)}`,
+    () =>
+      visibleActivities().map((activity) =>
+        activityItem(activity, dates.length > 1),
+      ),
+    () =>
+      `${activitySummary(visibleActivities())}  ${paint('dim', `· fetched ${fetchedAgo(oldestFetch)}`)}`,
   );
 };
 
@@ -564,6 +626,9 @@ const doneWorkMenu = async (session: Session) => {
       { name: `Last ${WEEK_DAYS} days`, value: 'week' },
       { name: 'Pick a day…', value: 'pick' },
     ] as const);
+    if (choice === FILTERS_CHANGED) {
+      continue;
+    }
     if (choice === undefined) {
       return;
     }
@@ -597,9 +662,8 @@ const filtersMenu = async (session: Session) => {
   try {
     const chosen = await checkbox(
       {
-        message: paint(
-          'gray',
-          '(space to toggle, Enter to save, Esc or Backspace to go back)',
+        message: keyHint(
+          'space to toggle, Enter to save, Esc or Backspace to go back',
         ),
         choices: [
           ...SCOPE_ORDER.map((scope) => ({
@@ -662,6 +726,9 @@ const homeMenu = async (session: Session) => {
       },
       { name: 'Quit', value: 'quit' },
     ] as const);
+    if (choice === FILTERS_CHANGED) {
+      continue;
+    }
     if (choice === undefined || choice === 'quit') {
       return;
     }
