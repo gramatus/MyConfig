@@ -376,6 +376,78 @@ test('export names the push of every rebased copy below a PR pushed on top of th
   );
 });
 
+test('export names the push of a copy whose PR sits on an old version of its base PR, and of the copy on it, even where no PR conflicts', (t) => {
+  const repo = makeRepo(t);
+  buildStack(repo, [
+    { branch: '__a', subject: 'add a', files: { 'a.txt': 'a\n' } },
+    { branch: '__b', subject: 'add b', files: { 'a.txt': 'a\nb\n' } },
+    { branch: '__c', subject: 'add c', files: { 'a.txt': 'a\nb\nc\n' } },
+  ]);
+  repo.addOrigin();
+  run(repo, 'extract', '--apply');
+  repo.git('push', '-q', '-u', 'origin', 'main', 'a', 'b', 'c');
+  landOnMain(repo, 'unrelated', { 'other.txt': 'other\n' });
+  repo.git('push', '-q', 'origin', 'main');
+  run(repo, 'extract', '--rebase', '--apply');
+  repo.git('push', '-q', '-f', 'origin', 'a');
+  repo.git('fetch', '-q', 'origin');
+  const pull = (number: number, head: string, base: string) => ({
+    number,
+    headRefName: head,
+    headRefOid: tip(repo, `origin/${head}`),
+    baseRefName: base,
+    mergedAt: '',
+    mergeCommit: null,
+    mergeable: 'MERGEABLE' as const,
+  });
+  repo.setPullRequests('open', [
+    pull(7, 'a', 'main'),
+    pull(8, 'b', 'a'),
+    pull(9, 'c', 'b'),
+  ]);
+
+  run(repo, 'export');
+
+  assert.equal(lineAbove(repo, '__a'), '# mirror: a · PR #7 · up to date');
+  assert.equal(
+    lineAbove(repo, '__b'),
+    '# mirror: b · PR #8 · up to date · only rebased since the last push · its PR sits on an old a → git push --force-with-lease origin b',
+  );
+  assert.equal(
+    lineAbove(repo, '__c'),
+    '# mirror: c · PR #9 · up to date · only rebased since the last push · goes with the push of b → git push --force-with-lease origin c',
+  );
+});
+
+test('export never takes a local main behind origin for a base whose push the PRs on it need, since no PR pushes main', (t) => {
+  const repo = makeRepo(t);
+  buildStack(repo, [
+    { branch: '__a', subject: 'add a', files: { 'a.txt': 'a\n' } },
+  ]);
+  repo.addOrigin();
+  run(repo, 'extract', '--apply');
+  repo.git('push', '-q', '-u', 'origin', 'main', 'a');
+  landOnMain(repo, 'unrelated', { 'other.txt': 'other\n' });
+  repo.git('push', '-q', 'origin', 'main');
+  run(repo, 'extract', '--rebase', '--apply');
+  repo.git('branch', '-f', 'main', 'main~1');
+  repo.setPullRequests('open', [
+    {
+      number: 7,
+      headRefName: 'a',
+      headRefOid: tip(repo, 'origin/a'),
+      baseRefName: 'main',
+      mergedAt: '',
+      mergeCommit: null,
+      mergeable: 'MERGEABLE',
+    },
+  ]);
+
+  run(repo, 'export');
+
+  assert.doesNotMatch(lineAbove(repo, '__a'), /push of main/);
+});
+
 test('export leaves out how a copy differs from origin when origin only holds older versions of its commits and a rebuild comes first', (t) => {
   const repo = makeRepo(t);
   buildStack(repo, [

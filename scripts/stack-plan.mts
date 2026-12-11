@@ -3254,75 +3254,105 @@ const ownCommitsWithSourceVersions = (
     .filter((commit) => !superseded.has(commit.sha))
     .map((commit) => sourceVersionOf.get(commit.sha) ?? commit);
 
-/** True where `head` sits on the local tip of `base`, which origin's `base` lacks. */
-const sitsOnUnpushedBase = (base: string, head: string) => {
-  if (!branchExists(base)) return false;
-  const remote = remoteOf(base);
-  return (
-    remote !== undefined &&
-    tipOf(base) !== tipOf(remote) &&
-    isAncestor(base, head)
-  );
+const isUnpushed = (branch: string) => {
+  if (!branchExists(branch)) return false;
+  const remote = remoteOf(branch);
+  return remote !== undefined && tipOf(branch) !== tipOf(remote);
 };
+
+/** True where `head` sits on the local tip of `base`, which origin's `base` lacks. */
+const sitsOnUnpushedBase = (base: string, head: string) =>
+  isUnpushed(base) && isAncestor(base, head);
 
 /** True where the PR's head already sits on the local tip of its base, so pushing the base alone makes the PR merge. */
 const clearedByBasePush = (pull: PullRequest) =>
   sitsOnUnpushedBase(pull.base, pull.head);
 
-/** A PR whose head ends up on a base origin lacks; `conflicts` where it conflicts until that base alone is pushed. */
-type PushNeed = { number: number; conflicts: boolean };
+/** True where a PR stacked on another PR misses its base's tip on origin, so it lists old copies of the base's commits as its own. */
+const onOldPullBase = (pull: PullRequest, pulls: Map<string, PullRequest>) => {
+  if (!pulls.has(pull.base)) return false;
+  const remote = remoteOf(pull.base);
+  return remote !== undefined && !isAncestor(remote, pull.head);
+};
 
-/** Bases that PRs above need pushed, keyed by base, following each PR's chain down while every pushed base sits on an unpushed one. */
-const pushesNeededBelow = (pulls?: Map<string, PullRequest>) => {
-  const byBase = new Map<string, PushNeed[]>();
-  for (const [name, pull] of pulls ?? []) {
-    // A conflicting PR's own push is due anyway, so its local tip is what will sit on the base.
-    let head = clearedByBasePush(pull)
-      ? pull.head
-      : pull.conflicting && branchExists(name)
-        ? name
-        : undefined;
-    let conflicts = pull.conflicting && head === pull.head;
-    let below: PullRequest | undefined = pull;
-    const seen = new Set([name]);
-    while (
-      head !== undefined &&
-      below !== undefined &&
-      !seen.has(below.base) &&
-      sitsOnUnpushedBase(below.base, head)
-    ) {
-      const base: string = below.base;
-      byBase.set(base, [
-        ...(byBase.get(base) ?? []),
-        { number: pull.number, conflicts },
-      ]);
-      seen.add(base);
-      head = base;
-      conflicts = false;
-      below = pulls?.get(base);
+/** Why a branch's push is due: a PR above needs it (`conflicts` where it conflicts until then), its PR sits on an old base, or its base is pushed. */
+type PushNeed =
+  | { kind: 'conflicts' | 'needs'; number: number }
+  | { kind: 'stale' | 'with'; base: string };
+
+const sameNeed = (a: PushNeed, b: PushNeed) =>
+  JSON.stringify(a) === JSON.stringify(b);
+
+/** Branches whose push a PR needs, keyed by branch: walks down to each unpushed base a pushed branch sits on, and up to each PR on a pushed branch. */
+const pushesNeeded = (pulls?: Map<string, PullRequest>) => {
+  const needs = new Map<string, PushNeed[]>();
+  if (!pulls) return needs;
+  const due = new Set<string>();
+  const queue: { branch: string; number: number }[] = [];
+  const add = (branch: string, number: number, need?: PushNeed) => {
+    // Only a PR's head is pushed for a PR; the trunk under a stack is not.
+    if (!pulls.has(branch)) return;
+    const own = pulls.get(branch)?.number;
+    const redundant =
+      need?.kind === 'with'
+        ? due.has(branch)
+        : (need?.kind === 'needs' || need?.kind === 'conflicts') &&
+          need.number === own;
+    if (need && !redundant) {
+      const known = needs.get(branch) ?? [];
+      if (!known.some((other) => sameNeed(other, need)))
+        needs.set(branch, [...known, need]);
     }
+    if (due.has(branch)) return;
+    due.add(branch);
+    queue.push({ branch, number });
+  };
+  for (const [name, pull] of pulls) {
+    if (clearedByBasePush(pull))
+      add(pull.base, pull.number, {
+        kind: pull.conflicting ? 'conflicts' : 'needs',
+        number: pull.number,
+      });
+    if (!isUnpushed(name)) continue;
+    // A conflicting PR's own push is due anyway, so its local tip is what will sit on the base.
+    if (pull.conflicting) add(name, pull.number);
+    else if (onOldPullBase(pull, pulls) && isAncestor(pull.base, name))
+      add(name, pull.number, { kind: 'stale', base: pull.base });
   }
-  return byBase;
+  for (let at = 0; at < queue.length; at++) {
+    const { branch, number } = queue[at];
+    const pull = pulls.get(branch);
+    if (pull && sitsOnUnpushedBase(pull.base, branch))
+      add(pull.base, number, { kind: 'needs', number });
+    for (const [name, above] of pulls)
+      if (above.base === branch && isUnpushed(name) && isAncestor(branch, name))
+        add(name, number, { kind: 'with', base: branch });
+  }
+  return needs;
 };
 
 const pushNeedsPart = (needs: PushNeed[] = []) => {
-  const listed = (group: PushNeed[], one: string, many: string) =>
-    group.length
+  const numbered = (kind: 'conflicts' | 'needs', one: string, many: string) => {
+    const numbers = needs.flatMap((need) =>
+      need.kind === kind ? [`#${need.number}`] : [],
+    );
+    return numbers.length
       ? [
-          `${group.length === 1 ? 'PR' : 'PRs'} ${group.map((need) => `#${need.number}`).join(', ')} ${group.length === 1 ? one : many}`,
+          `${numbers.length === 1 ? 'PR' : 'PRs'} ${numbers.join(', ')} ${numbers.length === 1 ? one : many}`,
         ]
       : [];
+  };
+  const based = (kind: 'stale' | 'with', text: (base: string) => string) =>
+    needs.flatMap((need) => (need.kind === kind ? [text(need.base)] : []));
   return [
-    ...listed(
-      needs.filter((need) => need.conflicts),
+    ...based('stale', (base) => `its PR sits on an old ${base}`),
+    ...numbered(
+      'conflicts',
       'conflicts until this is pushed',
       'conflict until this is pushed',
     ),
-    ...listed(
-      needs.filter((need) => !need.conflicts),
-      'needs this pushed',
-      'need this pushed',
-    ),
+    ...numbered('needs', 'needs this pushed', 'need this pushed'),
+    ...based('with', (base) => `goes with the push of ${base}`),
   ];
 };
 
@@ -5114,7 +5144,7 @@ const syncStatuses = (
   pulls: Map<string, PullRequest> | undefined,
   wip: string,
 ) => {
-  const pushNeeds = pushesNeededBelow(pulls);
+  const pushNeeds = pushesNeeded(pulls);
   // A __ branch saved in the order but not yet created by apply has no commits to compare its copy with.
   const sources = branches.filter(
     (branch) => isExtractSource(branch) && branchExists(branch),
