@@ -8,7 +8,7 @@ How to use `scripts/stack-plan` to decide which stacked branch each commit on a 
 
 | Command | What it does |
 | --- | --- |
-| `sp export` | Replaces stackplan.txt. Commits with a note are put at the right place. |
+| `sp export` | Replaces stackplan.txt. Commits with a note are put at the right place. Also rewrites `branchcommands.md`, as `sp gc` does. |
 | `sp save` | Saves the file as notes on the commits. Add `-n` to see what it will do. |
 | `sp preview` | Saves the file as notes, then previews the rebase. Add `-n` to write no notes either. |
 | `sp apply` | Saves the file as notes, then rebases. Add `-f` to rebase despite a predicted conflict. |
@@ -590,7 +590,7 @@ Each tip is kept as a ref, `refs/stackplan-snapshot/<stamp>/heads/<branch>`, wit
 stack-plan generate-commands
 ```
 
-`generate-commands` (`gc`) writes `.agent-context/active-work-context/branchcommands.md`. It reads the stack the way `export` does, from `--base` and the saved order, and asks `gh` for the open PRs. The file opens with a notepad link and a short `sp` cheatsheet, then shows the stack bottom first, with each PR's number and each `__` branch's copy and the copy's base.
+`generate-commands` (`gc`) writes `.agent-context/active-work-context/branchcommands.md`. Every `export` writes it too, from the same PR listing, so `gc` alone is for refreshing the file without replacing the plan. It reads the stack the way `export` does, from `--base` and the saved order, and asks `gh` for the open PRs. The file opens with a notepad link and a short `sp` cheatsheet, then shows the stack bottom first, with each PR's number and each `__` branch's copy and the copy's base.
 
 Three sections follow: PR review, PR summary and Create PR. Each lists the main stack first, then its extracted copies under `### Extracted copies`. Each group has its own `--- PRs stop here ---` marker, because copies get their PRs out of step with the main stack. Copies with a PR come first in their group. A copy's PR base is the lower copy it sits on, or the base. Create PR leaves out every branch that has a PR already. A main-stack branch that sits on a `__` branch gets a note instead of a `pr-create` line, because its PR has to wait until the extracted chains merge. A copy not extracted yet shows only in the stack.
 
@@ -658,5 +658,5 @@ It refuses where wip holds commits the backup lacks, because restoring resets wi
 - The adoptions: `branch.<name>.stackAdopt` in the repository's git config, until the `verify` after they are picked in.
 - The rewords: files in `.agent-context/active-work-context/rewords/` until `save` reads them, then notes in `refs/notes/stackplan-reword` until the `verify` after they are applied.
 - The order within a branch: rank notes in `refs/notes/stackplan-tip`, until the `verify` after they are applied.
-- The PR commands: `branchcommands.md` beside the plan, rewritten by every `generate-commands`, with `notepad.md` beside it linking to `docs/notepad.md`.
+- The PR commands: `branchcommands.md` beside the plan, rewritten by every `export` and `generate-commands`, with `notepad.md` beside it linking to `docs/notepad.md`.
 - The script: [`scripts/stack-plan.mts`](../scripts/stack-plan.mts), with `scripts/stack-plan` linking to it.

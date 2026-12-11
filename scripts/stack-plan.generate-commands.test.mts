@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
@@ -137,4 +137,25 @@ test('generate-commands targets a copy stacked on a lower copy at that copy, and
   );
   assert.match(commands, /^pr-create b a$/m);
   assert.doesNotMatch(commands, /pr-create c /);
+});
+
+test('export writes the same branchcommands.md as generate-commands, and asks gh for the open PRs only once for both', (t) => {
+  const repo = makeRepo(t);
+  buildStack(repo, [
+    { branch: 'p1', subject: 'add one', files: { 'one.txt': 'one\n' } },
+    { branch: 'p2', subject: 'add two', files: { 'two.txt': 'two\n' } },
+  ]);
+  repo.addOrigin();
+  repo.setPullRequests('open', [openPull(repo, 1, 'p1', 'main')]);
+  run(repo, 'gc');
+  const generated = branchCommands(repo);
+  rmSync(
+    join(repo.dir, '.agent-context/active-work-context/branchcommands.md'),
+  );
+  const listedBefore = repo.pullRequestListings().length;
+
+  run(repo, 'export');
+
+  assert.equal(branchCommands(repo), generated);
+  assert.deepEqual(repo.pullRequestListings().slice(listedBefore), ['open']);
 });

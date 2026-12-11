@@ -40,6 +40,8 @@ export type Repo = {
   addOrigin: () => void;
   /** What the gh stub lists for `gh pr list --state <state>`; a state never set lists none. */
   setPullRequests: (state: 'open' | 'merged', rows: PullRequestRow[]) => void;
+  /** The state of every `gh pr list` call so far, in order. */
+  pullRequestListings: () => string[];
   /** A second clone of origin, whose pushes leave this repository's remote-tracking refs behind until a fetch. */
   cloneOrigin: () => Pick<Repo, 'dir' | 'git' | 'commit' | 'stackPlan'>;
   /** Sets an environment variable for every later git and stack-plan run in this repository. */
@@ -52,6 +54,7 @@ while [ $# -gt 0 ]; do
   if [ "$1" = --state ]; then state=$2; fi
   shift
 done
+echo "$state" >> "$GH_STUB_DIR/listings.log"
 cat "$GH_STUB_DIR/$state.json" 2>/dev/null || echo '[]'
 `;
 
@@ -147,6 +150,15 @@ export const makeRepo = (t: TestContext): Repo => {
   };
   const setPullRequests = (state: 'open' | 'merged', rows: PullRequestRow[]) =>
     writeFileSync(join(pulls, `${state}.json`), JSON.stringify(rows));
+  const pullRequestListings = () => {
+    try {
+      return readFileSync(join(pulls, 'listings.log'), 'utf8')
+        .split('\n')
+        .filter(Boolean);
+    } catch {
+      return [];
+    }
+  };
   const cloneOrigin = () => {
     const clone = join(root, 'clone');
     execFileSync('git', ['clone', '-q', join(root, 'origin.git'), clone], {
@@ -167,6 +179,7 @@ export const makeRepo = (t: TestContext): Repo => {
     runScript,
     addOrigin,
     setPullRequests,
+    pullRequestListings,
     cloneOrigin,
     setEnv: (name, value) => {
       env[name] = value;

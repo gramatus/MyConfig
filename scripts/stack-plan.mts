@@ -158,7 +158,7 @@ const git = (...given: string[]) => {
 const USAGE = [
   'Usage: stack-plan <command> [-b|--base <ref>] [-n|--dry-run] [-f|--anyway] [--apply] [--verbose]',
   '  --verbose echoes each git command it runs to stderr',
-  '  export (e)   write the plan file',
+  '  export (e)   write the plan file, and branchcommands.md as generate-commands does',
   '  save (s)     write notes from the plan',
   '  preview (p)  save, then preview the rebase; -n also leaves the notes unwritten',
   '  apply (a)    save, then rebase the stack; -f runs it despite a predicted conflict',
@@ -4885,8 +4885,21 @@ type PullRequest = {
   conflicting: boolean;
 };
 
-/** Pull requests in a state keyed by head branch, the newest per branch, or undefined when gh cannot list them. */
+const pullRequestsByState = new Map<
+  string,
+  Map<string, PullRequest> | undefined
+>();
+
+/** Pull requests in a state keyed by head branch, the newest per branch, or undefined when gh cannot list them; asks gh once per run. */
 const pullRequests = (
+  state: 'open' | 'merged',
+): Map<string, PullRequest> | undefined => {
+  if (!pullRequestsByState.has(state))
+    pullRequestsByState.set(state, listPullRequests(state));
+  return pullRequestsByState.get(state);
+};
+
+const listPullRequests = (
   state: 'open' | 'merged',
 ): Map<string, PullRequest> | undefined => {
   let origin: string;
@@ -5352,9 +5365,11 @@ const exportPlan = () => {
   mkdirSync(dirname(path), { recursive: true });
   if (existsSync(path)) copyFileSync(path, `${path}.bak`);
   writeFileSync(path, out.join('\n'));
+  const commands = writeBranchCommands(wip);
 
   heading(full ? 'Export (full)' : 'Export');
   console.log(`${bold('wrote')}  ${path}`);
+  if (commands) console.log(`${bold('wrote')}  ${commands.path}`);
   const inBranches = full
     ? ` · ${line.length - pending.length} in branches`
     : '';
@@ -5469,11 +5484,10 @@ const linkNotepad = (awcDir: string) => {
 };
 
 // Writes branchcommands.md: the stack, then the /pr-review, /pr-summary and pr-create lines for each branch and extracted copy.
-const generateCommands = () => {
-  const wip = currentBranch();
+// Writes branchcommands.md and returns what a report needs, or undefined where the stack has no branch.
+const writeBranchCommands = (wip: string) => {
   const { branches } = readStack(wip);
-  if (!branches.length)
-    throw new Error(`no stack branch between ${base} and ${wip}`);
+  if (!branches.length) return undefined;
 
   const pulls = openPullRequests();
   const sources = branches.filter(isExtractSource);
@@ -5579,6 +5593,14 @@ const generateCommands = () => {
   mkdirSync(awcDir, { recursive: true });
   linkNotepad(awcDir);
   writeFileSync(path, `${out.join('\n').trimEnd()}\n`);
+  return { path, pulls, stackTargets, copyTargets };
+};
+
+const generateCommands = () => {
+  const wip = currentBranch();
+  const written = writeBranchCommands(wip);
+  if (!written) throw new Error(`no stack branch between ${base} and ${wip}`);
+  const { path, pulls, stackTargets, copyTargets } = written;
 
   heading('Generate commands');
   console.log(`${bold('wrote')}  ${path}`);
