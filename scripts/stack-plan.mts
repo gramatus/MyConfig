@@ -3249,7 +3249,13 @@ const pushClearsPart = (numbers: number[] = []) =>
       ]
     : [];
 
-/** Returns the comment line export writes above a __ branch: the state of its extracted copy, and the command that brings it back in sync. */
+/** How a branch or its extracted copy differs from where it should be, and the command that brings it back; export writes it as a comment line. */
+type SyncStatus = { parts: string[]; command?: string };
+
+const syncStatusLine = (prefix: string, { parts, command }: SyncStatus) =>
+  `${prefix}${parts.join(' · ')}${command ? ` → ${command}` : ''}`;
+
+/** Returns the state of a __ branch's extracted copy, and the command that brings it back in sync. */
 const mirrorStatus = (
   source: string,
   sourcesBelow: string[],
@@ -3258,12 +3264,19 @@ const mirrorStatus = (
   pushClears?: number[],
   sourcesAbove: string[] = [],
   stackAbove: string[] = [],
-) => {
+): SyncStatus => {
   const extracted = extractedNameOf(source);
   if (!branchExists(extracted)) {
     const pull = pulls?.get(extracted);
-    const atTip = pull ? ` · PR #${pull.number}, goes back at the tip` : '';
-    return `${MIRROR_STATUS_PREFIX}${extracted} · not extracted${atTip} → stack-plan extract`;
+    return {
+      parts: [
+        extracted,
+        pull
+          ? `not extracted · PR #${pull.number}, goes back at the tip`
+          : 'not extracted',
+      ],
+      command: 'stack-plan extract',
+    };
   }
   const found = extractedForkOf(
     extracted,
@@ -3436,7 +3449,7 @@ const mirrorStatus = (
     ...originParts,
     ...pushClearsPart(pushClears),
   ];
-  return `${MIRROR_STATUS_PREFIX}${parts.join(' · ')}${command ? ` → ${command}` : ''}`;
+  return { parts, command };
 };
 
 // Copies each __ branch's commits onto the branch named without the prefix, off the stack; --apply moves those refs.
@@ -4968,6 +4981,72 @@ const notAllMerged = (pull: {
     ? `#${pull.number} merged without ${countOf(pull.lacking.length, 'commit')} of it:\n${pull.lacking.map(commitLine).join('\n')}`
     : `#${pull.number} merged, but its head ${pull.head.slice(0, 10)} could not be fetched to check it held every commit`;
 
+// sync refuses an origin stack that is not one line, as when a fix was pushed below a PR that was not rebased onto it.
+const syncCommandFor = (branch: string, remote: string, current: string[]) => {
+  const above = current
+    .slice(current.indexOf(branch) + 1)
+    .find((candidate) => remoteOf(candidate));
+  const aboveRemote = above && remoteOf(above);
+  return aboveRemote && !isAncestor(remote, aboveRemote)
+    ? `rebase ${above}'s PR onto ${remote} on GitHub first, then stack-plan sync`
+    : 'stack-plan sync';
+};
+
+const stackOriginStatus = (
+  branch: string,
+  current: string[],
+  pulls: Map<string, PullRequest> | undefined,
+  pushClears: number[] | undefined,
+): SyncStatus | undefined => {
+  if (!branchExists(branch)) return undefined;
+  const origin = originState(branch, {
+    gone: 'stack-plan sync',
+    newWork: (remote) => syncCommandFor(branch, remote, current),
+    sameFiles: (remote) => syncCommandFor(branch, remote, current),
+  });
+  if (!origin) return undefined;
+  if (pushIsOptional(origin, pulls, branch, pushClears))
+    return { parts: [REBASE_NOT_PUSHED] };
+  return {
+    parts: [...origin.parts, ...pushClearsPart(pushClears)],
+    command: origin.command,
+  };
+};
+
+/** Returns each stack branch's sync status: its extracted copy's for a __ branch, its origin copy's otherwise. */
+const syncStatuses = (
+  branches: string[],
+  current: string[],
+  own: Map<string, Commit[]>,
+  pulls: Map<string, PullRequest> | undefined,
+  wip: string,
+) => {
+  const pushClears = conflictsClearedByPush(pulls);
+  const sources = branches.filter(isExtractSource);
+  const statuses = new Map<string, SyncStatus>();
+  for (const branch of branches) {
+    const at = sources.indexOf(branch);
+    const status = isExtractSource(branch)
+      ? mirrorStatus(
+          branch,
+          sources.slice(0, at),
+          own.get(branch) ?? [],
+          pulls,
+          pushClears.get(extractedNameOf(branch)),
+          sources.slice(at + 1),
+          [
+            ...(current.includes(branch)
+              ? current.slice(current.indexOf(branch) + 1)
+              : []),
+            wip,
+          ],
+        )
+      : stackOriginStatus(branch, current, pulls, pushClears.get(branch));
+    if (status) statuses.set(branch, status);
+  }
+  return statuses;
+};
+
 const exportPlan = () => {
   const wip = currentBranch();
   const full = fullMode();
@@ -5172,49 +5251,18 @@ const exportPlan = () => {
     ];
   };
 
-  // sync refuses an origin stack that is not one line, as when a fix was pushed below a PR that was not rebased onto it.
-  const syncFor = (branch: string, remote: string) => {
-    const above = current
-      .slice(current.indexOf(branch) + 1)
-      .find((candidate) => remoteOf(candidate));
-    const aboveRemote = above && remoteOf(above);
-    return aboveRemote && !isAncestor(remote, aboveRemote)
-      ? `rebase ${above}'s PR onto ${remote} on GitHub first, then stack-plan sync`
-      : 'stack-plan sync';
-  };
-  const pushClears = conflictsClearedByPush(pulls);
-  const originStatus = (branch: string) => {
-    if (!branchExists(branch)) return undefined;
-    const origin = originState(branch, {
-      gone: 'stack-plan sync',
-      newWork: (remote) => syncFor(branch, remote),
-      sameFiles: (remote) => syncFor(branch, remote),
-    });
-    if (!origin) return undefined;
-    if (pushIsOptional(origin, pulls, branch, pushClears.get(branch)))
-      return `${ORIGIN_STATUS_PREFIX}${REBASE_NOT_PUSHED}`;
-    return `${ORIGIN_STATUS_PREFIX}${[...origin.parts, ...pushClearsPart(pushClears.get(branch))].join(' · ')} → ${origin.command}`;
-  };
+  const statuses = syncStatuses(branches, current, own, pulls, wip);
 
   // Marked as apply's todo marks them, so the file shows what the notes and saved order would move.
   branches.forEach((branch, i) => {
     const marker = branchMarker(branch, current, branches);
-    const status = isExtractSource(branch)
-      ? mirrorStatus(
-          branch,
-          sources.slice(0, sources.indexOf(branch)),
-          own.get(branch) ?? [],
-          pulls,
-          pushClears.get(extractedNameOf(branch)),
-          sources.slice(sources.indexOf(branch) + 1),
-          [
-            ...(current.includes(branch)
-              ? current.slice(current.indexOf(branch) + 1)
-              : []),
-            wip,
-          ],
-        )
-      : originStatus(branch);
+    const syncStatus = statuses.get(branch);
+    const status =
+      syncStatus &&
+      syncStatusLine(
+        isExtractSource(branch) ? MIRROR_STATUS_PREFIX : ORIGIN_STATUS_PREFIX,
+        syncStatus,
+      );
     const ownCommits = (own.get(branch) ?? []).filter(
       (commit) => !leaving.has(commit.sha) && !tipRanks.has(commit.sha),
     );
