@@ -153,6 +153,19 @@ test('mark forgets the waiting flag, the wait note and the reason, which git bra
   );
 });
 
+test('mark forgets the unfinished flag, so the exported plan keeps the waiting marker above the unfinished one and saves', (t) => {
+  const repo = threeBranches(t);
+  repo.git('config', 'branch.p3.stackUnfinished', 'true');
+
+  run(repo, 'mark', 'p3');
+
+  assert.throws(
+    () => repo.git('config', '--get', 'branch.__p3.stackUnfinished'),
+    'no unfinished flag is left on __p3',
+  );
+  run(repo, 'save', '-n');
+});
+
 test('mark -n prints the rename and the move and changes nothing', (t) => {
   const repo = threeBranches(t);
 

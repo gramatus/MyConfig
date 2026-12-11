@@ -4660,8 +4660,11 @@ const markBranches = (names: string[]) => {
       `${(error as Error).message}${undo.length ? `\nTo undo the renames so far: ${undo.join('; ')}` : ''}`,
     );
   }
-  // git branch -m carried the waiting state along, and an extract source waits no longer.
-  for (const source of sourceOf.values()) forgetWaiting(source);
+  // git branch -m carried the waiting and unfinished state along, and an extract source is neither.
+  for (const source of sourceOf.values()) {
+    forgetWaiting(source);
+    unsetConfig(unfinishedKey(source));
+  }
   // git branch -m took the upstream to the __ name, but the PR's branch is the copy.
   for (const name of keptPulls) {
     const source = sourceOf.get(name)!;
