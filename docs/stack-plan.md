@@ -29,6 +29,9 @@ How to use `scripts/stack-plan` to decide which stacked branch each commit on a 
 | `sp mode full` | Makes export list every commit, for reordering like a rebase todo. `short` switches back. |
 | `sp snapshot` | Records every stack branch, wip, the notes, the config and the plan. Every rebase takes one first. |
 | `sp restore` | Puts everything back as the latest snapshot had it. Add `-n` to compare only. |
+| `sp gc` | Writes `branchcommands.md` with the `/pr-review`, `/pr-summary` and `pr-create` lines for each branch and extracted copy. |
+| `sp pc` | Prints the command each branch and extracted copy needs to match origin, and nothing for the rest. |
+| `sp recover` | Checks recreating the stack of a freshly checked-out wip from the open PRs. `--apply` does it. |
 
 To move a commit that sits in the wrong stack branch, add a `pick` line for it above the right branch's `update-ref`. In full mode its line is already there, so move that line instead.
 
@@ -48,7 +51,7 @@ The usual round is `export`, edit, `preview`, `apply`, `verify`. `save` alone is
 
 To rebase without an editor, such as from a phone, add `--no-edit` to `apply`, and to `continue` after it. "Without an editor" under step 4 has the rest.
 
-`e`, `s`, `a`, `c` and `v` are short for `export`, `save`, `apply`, `continue` and `verify`. `-n` is `--dry-run`, `-f` is `--anyway` and `-b` is `--base`. A flag that does not fit the command is refused rather than ignored. `--verbose` fits every command.
+`e`, `s`, `a`, `c` and `v` are short for `export`, `save`, `apply`, `continue` and `verify`. `gc` and `pc` are short for `generate-commands` and `push-commands`. `-n` is `--dry-run`, `-f` is `--anyway` and `-b` is `--base`. A flag that does not fit the command is refused rather than ignored. `--verbose` fits every command.
 
 ## The problem it solves
 
@@ -579,6 +582,47 @@ Each tip is kept as a ref, `refs/stackplan-snapshot/<stamp>/heads/<branch>`, wit
 
 `restore -n` changes nothing and compares instead. It lists each branch that moved, was deleted or was made since, and the `git diff --stat` between the snapshot's wip and the current one. An empty stat means the tip holds the same code as before, whatever happened to the commits below it. That is the check to read after a rework that should keep the code, such as splitting a commit or moving part of one to another branch.
 
+### 10. Commands for pull requests and origin
+
+```shell
+stack-plan generate-commands
+```
+
+`generate-commands` (`gc`) writes `.agent-context/active-work-context/branchcommands.md`. It reads the stack the way `export` does, from `--base` and the saved order, and asks `gh` for the open PRs. The file opens with a notepad link and a short `sp` cheatsheet, then shows the stack bottom first, with each PR's number and each `__` branch's copy and the copy's base.
+
+Three sections follow: PR review, PR summary and Create PR. Each lists the main stack first, then its extracted copies under `### Extracted copies`. Each group has its own `--- PRs stop here ---` marker, because copies get their PRs out of step with the main stack. Copies with a PR come first in their group. A copy's PR base is the lower copy it sits on, or the base. Create PR leaves out every branch that has a PR already. A main-stack branch that sits on a `__` branch gets a note instead of a `pr-create` line, because its PR has to wait until the extracted chains merge. A copy not extracted yet shows only in the stack.
+
+```shell
+stack-plan push-commands
+```
+
+`push-commands` (`pc`) prints, bottom first, the command each stack branch and extracted copy needs to match origin. The commands are those that export's `# origin:` and `# mirror:` lines name, so step 2's "Getting back in sync" says what each one means. A branch that matches origin prints nothing. Neither does a branch whose push would only rerun CI, shown in the plan as `rebase not pushed`. A command several branches need, such as `stack-plan sync`, prints once, under a comment line for each of them. A command that is advice rather than something to run prints as a comment. Like export, it does not fetch.
+
+### 11. Recover the stack on a fresh clone
+
+```shell
+git checkout <you>/wip
+stack-plan recover
+```
+
+```shell
+stack-plan recover --apply
+```
+
+`recover` recreates the local stack from a pushed wip branch and the open PRs on GitHub, as after a machine was reset. It changes nothing without `--apply`, and refuses to touch a branch that exists locally already.
+
+It matches each PR's own commits, from its base on origin to its head, against wip's commits since `--base`. A commit matches by SHA, by `git patch-id`, or by `git patch-id` without context lines and the same subject. The main stack is built from the base up: each next branch is a PR on the branch below it whose commits start above that branch. A PR whose head shares SHAs with wip qualifies wherever its commits start. A PR that matches only by patch-id qualifies only right above the branch below it. Each main-stack branch goes on the wip commit holding its highest matched commit, and tracks its origin branch.
+
+Every other PR whose commits match is an extracted copy. Its `__` branch goes on the wip commit holding the copy's highest matched commit. The copy itself goes at its head on origin and tracks it. `--apply` writes `stackplan.order` where it is unset.
+
+wip's commits decide where each branch sits, not the PR heads on origin. A PR branch that was rebased locally but not pushed therefore comes back as the local stack had it, and export's `# origin:` lines show how each branch differs from origin. `recover` reports what it cannot bring back:
+
+- Commits above the last recovered branch stay on wip, because a branch without a PR leaves no name on GitHub.
+- Commits between two main-stack branches that no PR holds land in the upper branch.
+- Notes, needs, waiting and unfinished flags and stops live only in the local repository.
+
+A `__` branch at the very bottom of the stack, whose copy sits on the same base, cannot be told apart from a main-stack branch, and comes back as one.
+
 ## Where things live
 
 - The plan: `.agent-context/active-work-context/stackplan.txt` in the repository it was exported from, plus `stackplan.txt.bak`. It is gitignored scratch.
@@ -590,4 +634,5 @@ Each tip is kept as a ref, `refs/stackplan-snapshot/<stamp>/heads/<branch>`, wit
 - The adoptions: `branch.<name>.stackAdopt` in the repository's git config, until the `verify` after they are picked in.
 - The rewords: files in `.agent-context/active-work-context/rewords/` until `save` reads them, then notes in `refs/notes/stackplan-reword` until the `verify` after they are applied.
 - The order within a branch: rank notes in `refs/notes/stackplan-tip`, until the `verify` after they are applied.
+- The PR commands: `branchcommands.md` beside the plan, rewritten by every `generate-commands`, with `notepad.md` beside it linking to `docs/notepad.md`.
 - The script: [`scripts/stack-plan.mts`](../scripts/stack-plan.mts), with `scripts/stack-plan` linking to it.

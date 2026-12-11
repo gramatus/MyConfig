@@ -1,20 +1,23 @@
 #!/usr/bin/env node
 // Moves commits waiting on the current branch into stack branches, and reorders or adds those branches.
-// Usage: stack-plan export|save|preview|apply|continue|prepare|verify|cut|sync|extract|extractable|mark|needs|mode|snapshot|restore [-b <ref>] [-n] [-f]; run without arguments for details.
+// Usage: stack-plan export|save|preview|apply|continue|prepare|verify|cut|sync|extract|extractable|mark|needs|mode|snapshot|restore|generate-commands|push-commands|recover [-b <ref>] [-n] [-f]; run without arguments for details.
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   appendFileSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const NOTES_REF = 'refs/notes/target';
 const STOP_NOTES_REF = 'refs/notes/stackplan-stop';
@@ -70,6 +73,7 @@ const cyan = style('36');
 const yellow = style('33');
 const green = style('32');
 const red = style('31');
+const dim = style('2');
 const dimErr = style('2', process.stderr);
 const redErr = style('31', process.stderr);
 
@@ -193,6 +197,11 @@ const USAGE = [
   '               --list shows them, and --drop <stamp>... removes them',
   '  restore [<stamp>]  put back everything the snapshot recorded, the latest one by default;',
   '               -n only compares the branches and the wip tree with it',
+  '  generate-commands (gc)  write branchcommands.md with the /pr-review, /pr-summary and pr-create lines',
+  '               for each stack branch and extracted copy',
+  '  push-commands (pc)  print the command each stack branch and extracted copy needs to match origin',
+  '  recover      check recreating the stack branches and extracted copies of a freshly checked-out wip',
+  '               from the open PRs; --apply then creates them',
 ].join('\n');
 
 const EXPANSIONS: Record<string, string[]> = {
@@ -201,6 +210,8 @@ const EXPANSIONS: Record<string, string[]> = {
   a: ['apply'],
   c: ['continue'],
   v: ['verify'],
+  gc: ['generate-commands'],
+  pc: ['push-commands'],
 };
 const FLAG_ALIASES: Record<string, string> = {
   '-b': '--base',
@@ -233,6 +244,9 @@ const ALLOWED_FLAGS: Record<string, string[]> = {
   mode: ['full', 'short'],
   snapshot: ['--base', '--list', '--drop'],
   restore: ['--base', '--dry-run'],
+  'generate-commands': ['--base'],
+  'push-commands': ['--base'],
+  recover: ['--base', '--apply'],
 };
 
 const [given = '', ...args] = process.argv.slice(2);
@@ -5364,6 +5378,445 @@ const exportPlan = () => {
     );
 };
 
+/** A branch in branchcommands.md, the branch its PR targets, and the open PR it has. */
+type PullRequestTarget = { branch: string; target: string; pull?: PullRequest };
+
+const BRANCH_COMMANDS_PRS_MARKER = PRS_STOP_MARKER.replace(/^# /, '');
+const BRANCH_COMMANDS_CHEATSHEET = [
+  'sp pc # print the commands that bring origin in line with the stack',
+  'sp cut # check that dropping the branches up to <branch> and rebasing the rest onto the base loses no work',
+  'sp mode short/full',
+  'sp prepare # record the pre-rebase tip before a rebase run by hand',
+];
+
+const baseBranchName = () => base.replace(/^origin\//, '');
+
+/** Returns each extracted copy that exists and the branch its PR targets, those with a PR first, each group bottom first. */
+const extractedCopyTargets = (
+  sources: string[],
+  pulls: Map<string, PullRequest> | undefined,
+) => {
+  const copies = sources.map(extractedNameOf);
+  const targets = copies.flatMap((copy, at): PullRequestTarget[] => {
+    if (!branchExists(copy)) return [];
+    const { on, over } = extractedForkOf(
+      copy,
+      copies.slice(0, at),
+      copies.slice(at + 1),
+    );
+    return [
+      {
+        branch: copy,
+        target: on ?? over ?? baseBranchName(),
+        pull: pulls?.get(copy),
+      },
+    ];
+  });
+  return [
+    ...targets.filter((target) => target.pull),
+    ...targets.filter((target) => !target.pull),
+  ];
+};
+
+/** Returns one group's lines, with the PR marker above the first branch that has no PR; `spaced` puts a blank line after each. */
+const commandLines = (
+  targets: PullRequestTarget[],
+  lineOf: (target: PullRequestTarget) => string,
+  markPulls: boolean,
+  spaced: boolean,
+) => {
+  const stopAt = markPulls ? targets.findIndex((target) => !target.pull) : -1;
+  return targets.flatMap((target, i) => [
+    ...(i === stopAt
+      ? [BRANCH_COMMANDS_PRS_MARKER, ...(spaced ? [''] : [])]
+      : []),
+    lineOf(target),
+    ...(spaced ? [''] : []),
+  ]);
+};
+
+const linkNotepad = (awcDir: string) => {
+  const scriptRoot = dirname(
+    dirname(realpathSync(fileURLToPath(import.meta.url))),
+  );
+  const link = join(awcDir, 'notepad.md');
+  const existing = lstatSync(link, { throwIfNoEntry: false });
+  if (existing && !existing.isSymbolicLink()) {
+    attention(`${link} is a real file; not replacing it with a symlink`);
+    return;
+  }
+
+  rmSync(link, { force: true });
+  symlinkSync(join(scriptRoot, 'docs', 'notepad.md'), link);
+};
+
+// Writes branchcommands.md: the stack, then the /pr-review, /pr-summary and pr-create lines for each branch and extracted copy.
+const generateCommands = () => {
+  const wip = currentBranch();
+  const { branches } = readStack(wip);
+  if (!branches.length)
+    throw new Error(`no stack branch between ${base} and ${wip}`);
+
+  const pulls = openPullRequests();
+  const sources = branches.filter(isExtractSource);
+  const stackTargets = branches.flatMap((branch, i): PullRequestTarget[] =>
+    isExtractSource(branch)
+      ? []
+      : [
+          {
+            branch,
+            target: branches[i - 1] ?? baseBranchName(),
+            pull: pulls?.get(branch),
+          },
+        ],
+  );
+  const copyTargets = extractedCopyTargets(sources, pulls);
+  const markPulls = pulls !== undefined;
+
+  const section = (
+    title: string,
+    lineOf: (target: PullRequestTarget) => string,
+    spaced: boolean,
+    toCreate = false,
+  ) => {
+    const listed = (targets: PullRequestTarget[]) =>
+      toCreate ? targets.filter((target) => !target.pull) : targets;
+    const copies = listed(copyTargets);
+    return [
+      `## ${title}`,
+      '',
+      ...commandLines(
+        listed(stackTargets),
+        lineOf,
+        markPulls && !toCreate,
+        spaced,
+      ),
+      ...(spaced ? [] : ['']),
+      ...(copies.length
+        ? [
+            '### Extracted copies',
+            '',
+            ...commandLines(copies, lineOf, markPulls && !toCreate, spaced),
+            ...(spaced ? [] : ['']),
+          ]
+        : []),
+    ];
+  };
+
+  const stackStopAt = markPulls
+    ? branches.findIndex((branch) => !pulls.get(branch))
+    : -1;
+  const stackLine = (branch: string) => {
+    if (!isExtractSource(branch)) {
+      const pull = pulls?.get(branch);
+      return `${branch}${pull ? ` #${pull.number}` : ''}`;
+    }
+    const copy = copyTargets.find(
+      (target) => target.branch === extractedNameOf(branch),
+    );
+    if (!copy)
+      return `${branch} → ${extractedNameOf(branch)} not extracted yet: stack-plan extract --apply`;
+    return `${branch} → ${copy.branch} on ${copy.target}${copy.pull ? ` #${copy.pull.number}` : ''}`;
+  };
+  const createLine = ({ branch, target }: PullRequestTarget) =>
+    isExtractSource(target)
+      ? `_Waits: \`${branch}\` sits on \`${target}\`, which stays local; its PR waits until the extracted chains merge._`
+      : `pr-create ${branch} ${target}`;
+
+  const out = [
+    'Notepad: [notepad.md](notepad.md)',
+    'Pre-Rebase commits: [stackplan-rebases.log](stackplan-rebases.log)',
+    '',
+    '## sp cheatsheet',
+    '```shell',
+    ...BRANCH_COMMANDS_CHEATSHEET,
+    '```',
+    '',
+    '## Stack',
+    '',
+    '```text',
+    baseBranchName(),
+    ...branches.flatMap((branch, i) => [
+      ...(i === stackStopAt ? [BRANCH_COMMANDS_PRS_MARKER] : []),
+      stackLine(branch),
+    ]),
+    ...(markPulls && stackStopAt === -1 ? [BRANCH_COMMANDS_PRS_MARKER] : []),
+    '```',
+    '',
+    ...section(
+      'PR review',
+      ({ branch, target }) => `/pr-review ${branch} ${target}`,
+      true,
+    ),
+    ...section(
+      'PR summary',
+      ({ branch, target }) => `/pr-summary ${branch} ${target} body-only`,
+      true,
+    ),
+    ...section('Create PR', createLine, false, true),
+  ];
+
+  const awcDir = dirname(planPath());
+  const path = join(awcDir, 'branchcommands.md');
+  mkdirSync(awcDir, { recursive: true });
+  linkNotepad(awcDir);
+  writeFileSync(path, `${out.join('\n').trimEnd()}\n`);
+
+  heading('Generate commands');
+  console.log(`${bold('wrote')}  ${path}`);
+  console.log(
+    `${stackTargets.length} in the main stack · ${copyTargets.length} extracted`,
+  );
+  if (!pulls) attention('could not list PRs with gh; no PR marker in the file');
+  for (const { branch, target, pull } of [...stackTargets, ...copyTargets])
+    if (pull && pull.base !== target)
+      attention(
+        `#${pull.number} (${branch}) targets ${pull.base}, not ${target}`,
+      );
+};
+
+const isRunnableCommand = (command: string) =>
+  command.startsWith('git ') || command.startsWith('stack-plan ');
+
+// Prints, bottom first, the command each stack branch and extracted copy needs to match origin, as export's comment lines name them.
+const printOriginCommands = () => {
+  const wip = currentBranch();
+  const { branches, own } = readStack(wip);
+  const pulls = openPullRequests();
+  const statuses = syncStatuses(branches, branches, own, pulls, wip);
+  const labelsByCommand = new Map<string, string[]>();
+  for (const branch of branches) {
+    const status = statuses.get(branch);
+    if (!status?.command) continue;
+    // A mirror status opens with the copy's name, an origin status with none.
+    const label = isExtractSource(branch)
+      ? status.parts.join(' · ')
+      : [branch, ...status.parts].join(' · ');
+    labelsByCommand.set(status.command, [
+      ...(labelsByCommand.get(status.command) ?? []),
+      label,
+    ]);
+  }
+
+  heading('Origin commands');
+  if (!pulls)
+    attention(
+      'could not list PRs with gh, so pushes that would only rerun CI are listed too',
+    );
+  if (!labelsByCommand.size) {
+    good(
+      'every stack branch and extracted copy matches origin, as of the last fetch',
+    );
+    return;
+  }
+
+  for (const [command, labels] of labelsByCommand) {
+    for (const label of labels) console.log(dim(`# ${label}`));
+    console.log(isRunnableCommand(command) ? command : `# ${command}`);
+  }
+};
+
+/** An open PR, and where its own commits sit in wip's first-parent line. */
+type RecoveryCandidate = {
+  head: string;
+  pull: PullRequest;
+  remote: string;
+  ownCount: number;
+  matchedCount: number;
+  lowest: number;
+  highest: number;
+  matchedBySha: boolean;
+};
+
+/** Returns where the commits of `range` sit in `line`: by SHA, by patch-id, or by patch-id without context and the same subject. */
+const indexesInLine = (line: Commit[], range: string) => {
+  const lineRange = `${base}..${line.at(-1)!.sha}`;
+  const indexOfSha = new Map(line.map((commit, i) => [commit.sha, i]));
+  const indexByKey = (diffOptions: string[], withSubject: boolean) =>
+    new Map(
+      [...patchIdsIn(lineRange, diffOptions)]
+        .filter(([sha]) => indexOfSha.has(sha))
+        .map(([sha, id]) => [
+          withSubject ? `${id}\t${line[indexOfSha.get(sha)!].subject}` : id,
+          indexOfSha.get(sha)!,
+        ]),
+    );
+  const indexOfId = indexByKey([], false);
+  const indexOfIdAndSubject = indexByKey(['-U0'], true);
+  const own = commitsIn(range);
+  const ids = patchIdsIn(range);
+  const idsWithoutContext = patchIdsIn(range, ['-U0']);
+  return {
+    own,
+    matchedBySha: own.some((commit) => indexOfSha.has(commit.sha)),
+    indexes: own
+      .map(
+        (commit) =>
+          indexOfSha.get(commit.sha) ??
+          indexOfId.get(ids.get(commit.sha) ?? '') ??
+          indexOfIdAndSubject.get(
+            `${idsWithoutContext.get(commit.sha) ?? ''}\t${commit.subject}`,
+          ),
+      )
+      .filter((index) => index !== undefined),
+  };
+};
+
+const refExists = (ref: string) =>
+  gitSucceeds('rev-parse', '--verify', '--quiet', `${ref}^{commit}`);
+
+const recoveryCandidates = (
+  line: Commit[],
+  pulls: Map<string, PullRequest>,
+): RecoveryCandidate[] =>
+  [...pulls].flatMap(([head, pull]) => {
+    const remote = `origin/${head}`;
+    const from = pull.base === baseBranchName() ? base : `origin/${pull.base}`;
+    if (!refExists(remote) || !refExists(from)) return [];
+    const { own, indexes, matchedBySha } = indexesInLine(
+      line,
+      `${from}..${remote}`,
+    );
+    if (!indexes.length) return [];
+    return [
+      {
+        head,
+        pull,
+        remote,
+        ownCount: own.length,
+        matchedCount: indexes.length,
+        lowest: Math.min(...indexes),
+        highest: Math.max(...indexes),
+        matchedBySha,
+      },
+    ];
+  });
+
+/** Returns the main stack: from the base up, the PR on the branch below whose commits start lowest above it. */
+const recoveredMainStack = (candidates: RecoveryCandidate[]) => {
+  const stack: RecoveryCandidate[] = [];
+  let below = baseBranchName();
+  let top = -1;
+  for (;;) {
+    // A copy shares its source's patch-ids, but only a stack branch pushed from wip shares its SHAs.
+    const next = candidates
+      .filter(
+        (candidate) =>
+          !stack.includes(candidate) &&
+          candidate.pull.base === below &&
+          candidate.lowest > top &&
+          (candidate.matchedBySha || candidate.lowest === top + 1),
+      )
+      .sort((a, b) => a.lowest - b.lowest)[0];
+    if (!next) return stack;
+    stack.push(next);
+    below = next.head;
+    top = next.highest;
+  }
+};
+
+// Recreates the stack branches and extracted copies of a freshly checked-out wip from the open PRs on GitHub.
+const recoverStack = (apply: boolean) => {
+  const wip = currentBranch();
+  const pulls = openPullRequests();
+  if (!pulls)
+    throw new Error(
+      'could not list PRs with gh, and recover reads the stack from them',
+    );
+
+  const line = commitsIn(`${base}..${wip}`);
+  if (!line.length) throw new Error(`${wip} has no commits since ${base}`);
+
+  const candidates = recoveryCandidates(line, pulls);
+  const stack = recoveredMainStack(candidates);
+  const copies = candidates.filter((candidate) => !stack.includes(candidate));
+  const creations = [
+    ...stack.map((candidate) => ({
+      branch: candidate.head,
+      at: line[candidate.highest],
+      upstream: candidate.remote,
+      candidate,
+    })),
+    ...copies.flatMap((candidate) => [
+      {
+        branch: `${EXTRACT_SOURCE_PREFIX}${candidate.head}`,
+        at: line[candidate.highest],
+        upstream: undefined,
+        candidate,
+      },
+      {
+        branch: candidate.head,
+        at: subjectOf(tipOf(candidate.remote)),
+        upstream: candidate.remote,
+        candidate,
+      },
+    ]),
+  ];
+  const taken = creations.filter(({ branch }) => branchExists(branch));
+  const toCreate = creations.filter(({ branch }) => !branchExists(branch));
+  const inStack = toCreate
+    .filter(
+      ({ branch, candidate }) =>
+        branch !== candidate.head || stack.includes(candidate),
+    )
+    .sort((a, b) => a.candidate.highest - b.candidate.highest);
+
+  heading('Recover');
+  for (const { branch, at, upstream, candidate } of toCreate) {
+    const onOrigin = candidate.ownCount - candidate.matchedCount;
+    const extra = [
+      `PR #${candidate.pull.number}`,
+      ...(upstream ? [`tracks ${upstream}`] : []),
+      ...(onOrigin && branch === candidate.head
+        ? [`${countOf(onOrigin, 'commit')} on origin missing from ${wip}`]
+        : []),
+    ];
+    console.log(`${cyan(branch)}  ${extra.join(' · ')}\n${commitLine(at)}`);
+  }
+  for (const { branch } of taken)
+    attention(`${branch} exists already, so recover leaves it alone`);
+
+  const topIndex = Math.max(
+    -1,
+    ...candidates.map((candidate) => candidate.highest),
+  );
+  const above = line.length - 1 - topIndex;
+  if (above)
+    attention(
+      `${countOf(above, 'commit')} above the last recovered branch stay on ${wip}; a branch without a PR left no name on GitHub`,
+    );
+  stack.forEach((candidate, i) => {
+    const gap = candidate.lowest - (i ? stack[i - 1].highest : -1) - 1;
+    if (gap)
+      attention(
+        `${countOf(gap, 'commit')} below ${candidate.head} sit on no PR, so they land in ${candidate.head}`,
+      );
+  });
+  console.log(
+    'Notes, needs, waiting and unfinished flags and stops are not on GitHub, so recover cannot bring them back.',
+  );
+
+  if (!toCreate.length) {
+    good('nothing to recover');
+    return;
+  }
+
+  if (!apply) {
+    console.log('To do it: stack-plan recover --apply');
+    return;
+  }
+
+  for (const { branch, at, upstream } of toCreate) {
+    git('branch', branch, at.sha);
+    if (upstream) git('branch', `--set-upstream-to=${upstream}`, branch);
+  }
+  if (!readConfig(ORDER_KEY))
+    git('config', ORDER_KEY, inStack.map(({ branch }) => branch).join(' '));
+  good(
+    `created ${toCreate.length} ${toCreate.length === 1 ? 'branch' : 'branches'}; run stack-plan export to see where each stands`,
+  );
+};
+
 const savePlan = () => {
   const wip = currentBranch();
   const { line: history, branches, pending, own, branchOf } = readStack(wip);
@@ -7524,6 +7977,9 @@ try {
   else if (command === 'needs') declareNeeds(needsArgs);
   else if (command === 'snapshot') snapshotCommand();
   else if (command === 'restore') restoreSnapshot(snapshotTargets[0]);
+  else if (command === 'generate-commands') generateCommands();
+  else if (command === 'push-commands') printOriginCommands();
+  else if (command === 'recover') recoverStack(rest.includes('--apply'));
   else if (command === '_todo') editTodo(args[0]);
   else if (command === '_break') breakBeforeFirstPick(args[0]);
   else if (command === '_stop') stopHere(args[0]);

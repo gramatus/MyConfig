@@ -179,6 +179,9 @@ _stack_plan() {
         'mode:show or set what export lists'
         'snapshot:record the stack, the notes, the config and the plan so restore can put them back'
         'restore:put back what a snapshot recorded, the latest by default'
+        'generate-commands:write branchcommands.md with the PR review, summary and create lines'
+        'push-commands:print the commands that bring origin in line with the stack'
+        'recover:check recreating the stack of a fresh wip from the open PRs'
     )
     if (( CURRENT == 2 )); then
         _describe 'command' commands
@@ -228,6 +231,7 @@ _stack_plan() {
         sync) flags+=('--apply[do the sync once the check passes]' '(-f --anyway)'{-f,--anyway}'[sync despite a finding]' '--no-fetch[skip fetching and pruning origin first]' '--no-edit[open no editor, and pause before the first pick]') ;;
         extract) flags+=('--apply[move the branches once the check passes]' '(-f --anyway)'{-f,--anyway}'[move the clean ones despite a finding]' '--rebase[rebuild copies that sit on an older base on its current tip]' '--no-edit[with --from-copy: open no editor, and pause before the first pick]') ;;
         extractable) flags+=('--json[print the candidates as JSON]' '--upto[test only the branches up to this one]:branch:_stack_plan_refs') ;;
+        recover) flags+=('--apply[create the branches once the check passes]') ;;
     esac
     shift words
     (( CURRENT-- ))
