@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 
 import {
@@ -809,6 +810,70 @@ test("extract leaves a copy alone whose commit differs from the source's only in
     /__a → a {2}up to date; 1 commit differs from __a's version only in context/,
   );
   assert.equal(tip(repo, 'a'), copyTip);
+});
+
+const REWORDED = 'add a\n\nWith a body line.';
+const messageOf = (repo: Repo, ref: string) =>
+  repo.git('log', '-1', '--format=%B', ref).trim();
+
+/** A pushed copy of `__a`, whose commit a reword file then gives a body in the stack, keeping its subject. */
+const rewordedSource = (t: TestContext) => {
+  const repo = standaloneStack(t);
+  repo.addOrigin();
+  applied(repo);
+  pushed(repo, 'a');
+  const exported = repo.stackPlan('export', '-b', 'main');
+  assert.equal(exported.status, 0, output(exported));
+  const dir = join(repo.dir, '.agent-context/active-work-context/rewords');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, 'a.txt'),
+    `reword ${tip(repo, '__a')}\n${REWORDED}\n`,
+  );
+  const reworded = repo.stackPlan('apply', '-b', 'main');
+  assert.equal(reworded.status, 0, output(reworded));
+  return repo;
+};
+
+test('export names extract for a copy whose commit the source has since reworded, though the copy holds the same changes', (t) => {
+  const repo = rewordedSource(t);
+
+  const run = repo.stackPlan('export', '-b', 'main');
+
+  assert.equal(run.status, 0, output(run));
+  const lines = readFileSync(planPath(repo), 'utf8').split('\n');
+  const mirror = lines[lines.indexOf('update-ref refs/heads/__a') - 1];
+  assert.match(
+    mirror,
+    /^# mirror: a · .*1 commit with an old message → stack-plan extract$/,
+  );
+});
+
+test("extract --apply gives a copy its source's reworded message, and lists a force push for its pushed copy though no file changed (the message lands on main with the PR)", (t) => {
+  const repo = rewordedSource(t);
+  const oldTree = tip(repo, 'a^{tree}');
+
+  const run = applied(repo);
+
+  assert.match(
+    output(run),
+    /__a → a {2}rebuilt, 1 commit given __a's message; needs a force push, for the message only/,
+  );
+  assert.equal(messageOf(repo, 'a'), REWORDED);
+  assert.equal(tip(repo, 'a^{tree}'), oldTree);
+  assert.match(output(run), /\n {2}git push --force-with-lease origin a\n/);
+});
+
+test("extract lists a force push, not taking origin's commits, for a reworded copy whose origin copy holds the same files with the old message", (t) => {
+  const repo = rewordedSource(t);
+  applied(repo);
+
+  const check = repo.stackPlan('extract', '-b', 'main');
+
+  assert.equal(check.status, 0, output(check));
+  assert.match(output(check), /__a → a {2}up to date/);
+  assert.match(output(check), /\n {2}git push --force-with-lease origin a\n/);
+  assert.doesNotMatch(output(check), /git branch -f a/);
 });
 
 test('extract rebuilds on main a copy left on its lower copy after that lower copy landed and its source was cut', (t) => {

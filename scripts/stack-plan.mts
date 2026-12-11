@@ -1283,6 +1283,9 @@ const subjectOf = (sha: string) => ({
   subject: gitQuiet('show', '-s', '--format=%s', sha).trim(),
 });
 
+const messageOf = (sha: string) =>
+  messageText(gitQuiet('log', '-1', '--format=%B', sha));
+
 const oneLine = (commit: { sha: string; subject: string }) =>
   commitLine(commit).trim();
 
@@ -2566,7 +2569,13 @@ const compareWithExtracted = (
       return commit ? [[sha, commit] as const] : [];
     }),
   );
-  return { missing, extraCount: extra.length, extra, sameAs };
+  // A patch-id ignores the message, so a commit reworded in the source still matches its copy.
+  const reworded = new Map(
+    [...sameAs].filter(
+      ([sha, commit]) => messageOf(sha) !== messageOf(commit.sha),
+    ),
+  );
+  return { missing, extraCount: extra.length, extra, sameAs, reworded };
 };
 
 // A subject pairs only where it is unique among the copy's extra commits and among the missing source commits.
@@ -2748,6 +2757,16 @@ const wasLocal = (branch: string, remote: string) => {
   return !gitQuiet('rev-list', '-1', remote, '--not', ...localTips).trim();
 };
 
+/** Counts the branch's own commits whose message none of origin's own commits has. */
+const rewordedSince = (branch: string, remote: string) => {
+  const messagesIn = (...range: string[]) =>
+    fileList(gitQuiet('rev-list', ...range, `^${base}`)).map(messageOf);
+  const originMessages = messagesIn(remote, `^${branch}`);
+  return messagesIn(branch, `^${remote}`).filter(
+    (message) => !originMessages.includes(message),
+  ).length;
+};
+
 /** How a branch differs from its origin copy, and the command that brings them together; undefined where they match or origin has none. */
 const originState = (
   branch: string,
@@ -2778,13 +2797,22 @@ const originState = (
       command: `git push origin ${branch}`,
       first: false,
     };
-  // Both sides made the same rebase, as when GitHub's Update branch ran too, so a force push would only rerun CI.
-  if (treeOf(branch) === treeOf(remote))
+  if (treeOf(branch) === treeOf(remote)) {
+    // A reword made here changes no file, and taking origin's commits would undo it.
+    const reworded = rewordedSince(branch, remote);
+    if (reworded && wasLocal(branch, remote))
+      return {
+        parts: [`${countOf(reworded, 'commit message')} changed locally`],
+        command: `git push --force-with-lease origin ${branch}`,
+        first: false,
+      };
+    // Both sides made the same rebase, as when GitHub's Update branch ran too, so a force push would only rerun CI.
     return {
       parts: [`same files as ${remote}`],
       command: commands.sameFiles(remote),
       first: true,
     };
+  }
   const { originHeld, unpushed } = compareWithOrigin(branch, remote);
   // A copy's origin commits below its own are the lower copy it sat on, which that copy's own line reports.
   const ownFrom = copy ? Math.max(originHeld.indexOf(true), 0) : 0;
@@ -3394,7 +3422,7 @@ const mirrorStatus = (
   const holder =
     sourcesAbove.find((above) => extractedNameOf(above) === over) ?? source;
   let { fork } = found;
-  let { missing, extraCount, extra } = compareWithExtracted(
+  let { missing, extraCount, extra, reworded } = compareWithExtracted(
     sourceCommits,
     extracted,
     fork,
@@ -3405,7 +3433,7 @@ const mirrorStatus = (
       : undefined;
   if (landedTip) {
     fork = landedTip;
-    ({ missing, extraCount, extra } = compareWithExtracted(
+    ({ missing, extraCount, extra, reworded } = compareWithExtracted(
       sourceCommits,
       extracted,
       fork,
@@ -3417,7 +3445,7 @@ const mirrorStatus = (
       : undefined;
   if (chained) {
     fork = chained.fork;
-    ({ missing, extraCount, extra } = compareWithExtracted(
+    ({ missing, extraCount, extra, reworded } = compareWithExtracted(
       sourceCommits,
       extracted,
       fork,
@@ -3498,6 +3526,7 @@ const mirrorStatus = (
       ? `stack-plan extract --from-copy ${source}`
       : missing.length ||
           extraCount ||
+          reworded.size ||
           landedTip ||
           chained ||
           onOldCopy ||
@@ -3537,7 +3566,12 @@ const mirrorStatus = (
       ? `${countOf(missing.length, 'commit')} behind`
       : stale
         ? 'own commits up to date'
-        : 'up to date',
+        : reworded.size
+          ? `${countOf(reworded.size, 'commit')} with an old message`
+          : 'up to date',
+    ...((missing.length || stale) && reworded.size
+      ? [`${countOf(reworded.size, 'commit')} with an old message`]
+      : []),
     ...(extraCount > superseded.size
       ? [
           `${countOf(extraCount - superseded.size, 'commit')} only on ${extracted}`,
@@ -3690,22 +3724,16 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
       const { over } = forkFound;
       // The higher source holds the copy's commits that moved up the stack, as the copy it was built on did.
       const holder = over ? (sourceOfCopy(over) ?? source) : source;
-      let { missing, extraCount, extra, sameAs } = compareWithExtracted(
-        commits,
-        extracted,
-        fork,
-      );
+      let { missing, extraCount, extra, sameAs, reworded } =
+        compareWithExtracted(commits, extracted, fork);
       const landedTip =
         on === undefined && !over && extraCount
           ? landedForkOf(extracted, fork, commits)
           : undefined;
       if (landedTip) {
         fork = landedTip;
-        ({ missing, extraCount, extra, sameAs } = compareWithExtracted(
-          commits,
-          extracted,
-          fork,
-        ));
+        ({ missing, extraCount, extra, sameAs, reworded } =
+          compareWithExtracted(commits, extracted, fork));
       }
       const chained =
         on === undefined && !over && extraCount && !landedTip
@@ -3722,11 +3750,8 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
         }
         ({ fork, on } = chained);
         sitsOn.set(source, sourceOfCopy(on));
-        ({ missing, extraCount, extra, sameAs } = compareWithExtracted(
-          commits,
-          extracted,
-          fork,
-        ));
+        ({ missing, extraCount, extra, sameAs, reworded } =
+          compareWithExtracted(commits, extracted, fork));
       }
       let sourceVersionOf = new Map<string, Commit>();
       let superseded = new Set<string>();
@@ -3785,6 +3810,8 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
         const replacing = new Set(sourceVersionOf.values());
         missing = missing.filter((commit) => !replacing.has(commit));
       }
+      const pairedCount = sourceVersionOf.size;
+      for (const [sha, commit] of reworded) sourceVersionOf.set(sha, commit);
       // A copy whose lower copy moved is rebuilt on it, which rewrites the copy's history.
       const onTip = on === undefined ? undefined : plannedTip.get(on);
       const movedOn = onTip !== undefined && onTip !== fork ? on : undefined;
@@ -3869,8 +3896,13 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
       if (!replay.ok)
         return reportConflict(label, rebuildOn ?? extracted, replay);
       // A rebuild in place that ends on the copy's own files changes only SHAs, and a force push would rerun CI for nothing.
-      if (!rebuildOn && rebuildStart && treeOf(replay.tip) === treeOf(oldTip)) {
-        const differing = sourceVersionOf.size + superseded.size;
+      if (
+        !rebuildOn &&
+        rebuildStart &&
+        !reworded.size &&
+        treeOf(replay.tip) === treeOf(oldTip)
+      ) {
+        const differing = pairedCount + superseded.size;
         const how = superseded.size
           ? 'only in context or in how they are split'
           : 'only in context';
@@ -3891,8 +3923,11 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
             : needsLower || needsHigher
               ? `, which ${source} now needs`
               : '';
-        const replaced = sourceVersionOf.size
-          ? `, ${countOf(sourceVersionOf.size, 'commit')} replaced by ${source}'s version`
+        const replaced = pairedCount
+          ? `, ${countOf(pairedCount, 'commit')} replaced by ${source}'s version`
+          : '';
+        const renamed = reworded.size
+          ? `, ${countOf(reworded.size, 'commit')} given ${source}'s message`
           : '';
         const split = superseded.size - movedTo.size;
         const dropped = split
@@ -3903,9 +3938,18 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
           : '';
         const remote = remoteOf(extracted);
         // Origin may already hold the same files, as when GitHub's Update branch made the same rebase.
-        const pushed =
+        const newFiles =
           remote !== undefined && treeOf(replay.tip) !== treeOf(remote);
-        const summary = `${label}  rebuilt${where}${off}${replaced}${dropped}${leaving}${added ? `, ${added}` : ''}${pushed ? '; needs a force push' : ''}`;
+        const oldMessages =
+          remote !== undefined &&
+          [...reworded.keys()].some((sha) => isAncestor(sha, remote));
+        const pushed = newFiles || oldMessages;
+        const pushNote = newFiles
+          ? '; needs a force push'
+          : oldMessages
+            ? '; needs a force push, for the message only'
+            : '';
+        const summary = `${label}  rebuilt${where}${off}${replaced}${renamed}${dropped}${leaving}${added ? `, ${added}` : ''}${pushNote}`;
         // The copy loses work its PR showed, though the stack keeps it, so it takes -f like a finding.
         if (movedTo.size) {
           findings++;
