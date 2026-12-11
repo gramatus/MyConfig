@@ -182,6 +182,7 @@ _stack_plan() {
         'generate-commands:write branchcommands.md with the PR review, summary and create lines'
         'push-commands:print the commands that bring origin in line with the stack'
         'recover:check recreating the stack of a fresh wip from the open PRs'
+        'backup:take a snapshot and push it to origin in place of the previous backup'
     )
     if (( CURRENT == 2 )); then
         _describe 'command' commands
@@ -191,6 +192,7 @@ _stack_plan() {
         local -a stamps=(${(fu)"$(git for-each-ref --format='%(refname)' refs/stackplan-snapshot 2>/dev/null | cut -d/ -f3)"})
         local -a snapflags=('(-n --dry-run)'{-n,--dry-run}'[only compare with the snapshot]')
         [[ $words[2] == snapshot ]] && snapflags=('--list[show the snapshots]' '--drop[remove the named snapshots]')
+        [[ $words[2] == restore ]] && snapflags+=('--origin[put back the backup of the checked-out wip from origin]' '(-f --anyway)'{-f,--anyway}'[with --origin: restore although wip holds commits the backup lacks]')
         shift words
         (( CURRENT-- ))
         _arguments '(-b --base)'{-b,--base}'[base ref, default origin/main]:ref:_stack_plan_refs' \

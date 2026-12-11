@@ -41,7 +41,7 @@ export type Repo = {
   /** What the gh stub lists for `gh pr list --state <state>`; a state never set lists none. */
   setPullRequests: (state: 'open' | 'merged', rows: PullRequestRow[]) => void;
   /** A second clone of origin, whose pushes leave this repository's remote-tracking refs behind until a fetch. */
-  cloneOrigin: () => Pick<Repo, 'dir' | 'git' | 'commit'>;
+  cloneOrigin: () => Pick<Repo, 'dir' | 'git' | 'commit' | 'stackPlan'>;
   /** Sets an environment variable for every later git and stack-plan run in this repository. */
   setEnv: (name: string, value: string) => void;
 };
@@ -124,18 +124,21 @@ export const makeRepo = (t: TestContext): Repo => {
   const commit = commitIn(dir);
   git('init', '-q');
   writeFileSync(join(dir, '.git/info/exclude'), '.agent-context/\n');
-  const runScript = (script: string, ...args: string[]) => {
-    const result = spawnSync(process.execPath, [script, ...args], {
-      cwd: dir,
-      env,
-      encoding: 'utf8',
-    });
-    return {
-      status: result.status,
-      stdout: result.stdout,
-      stderr: result.stderr,
+  const runScriptIn =
+    (cwd: string) =>
+    (script: string, ...args: string[]) => {
+      const result = spawnSync(process.execPath, [script, ...args], {
+        cwd,
+        env,
+        encoding: 'utf8',
+      });
+      return {
+        status: result.status,
+        stdout: result.stdout,
+        stderr: result.stderr,
+      };
     };
-  };
+  const runScript = runScriptIn(dir);
   const stackPlan = (...args: string[]) => runScript(SCRIPT, ...args);
   const addOrigin = () => {
     const origin = join(root, 'origin.git');
@@ -149,7 +152,12 @@ export const makeRepo = (t: TestContext): Repo => {
     execFileSync('git', ['clone', '-q', join(root, 'origin.git'), clone], {
       env,
     });
-    return { dir: clone, git: gitIn(clone), commit: commitIn(clone) };
+    return {
+      dir: clone,
+      git: gitIn(clone),
+      commit: commitIn(clone),
+      stackPlan: (...args: string[]) => runScriptIn(clone)(SCRIPT, ...args),
+    };
   };
   return {
     dir,

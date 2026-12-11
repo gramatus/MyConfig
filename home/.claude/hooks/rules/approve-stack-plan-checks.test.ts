@@ -112,6 +112,11 @@ describe('approve-stack-plan-checks - takes a stack-plan command - allows only t
     ['mode full sets config', 'stack-plan mode full'],
     ['snapshot records refs', 'stack-plan snapshot'],
     ['restore moves branches', 'stack-plan restore'],
+    [
+      'restore --origin fetches and moves branches',
+      'stack-plan restore --origin',
+    ],
+    ['backup pushes to origin', 'stack-plan backup'],
     ['needs with others records them', 'stack-plan needs feat/a fix/b'],
     ['--clear forgets needs', 'stack-plan needs feat/a --clear'],
     ['mark without -n renames', 'stack-plan mark feat/a'],

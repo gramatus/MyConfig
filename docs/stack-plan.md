@@ -32,6 +32,8 @@ How to use `scripts/stack-plan` to decide which stacked branch each commit on a 
 | `sp gc` | Writes `branchcommands.md` with the `/pr-review`, `/pr-summary` and `pr-create` lines for each branch and extracted copy. |
 | `sp pc` | Prints the command each branch and extracted copy needs to match origin, and nothing for the rest. |
 | `sp recover` | Checks recreating the stack of a freshly checked-out wip from the open PRs. `--apply` does it. |
+| `sp backup` | Takes a snapshot and pushes it to origin, in place of the previous backup of this wip. |
+| `sp restore --origin` | Puts back the backup of the checked-out wip on a fresh clone. Add `-n` to compare only, and `-f` where wip has moved past the backup. |
 
 To move a commit that sits in the wrong stack branch, add a `pick` line for it above the right branch's `update-ref`. In full mode its line is already there, so move that line instead.
 
@@ -623,12 +625,34 @@ wip's commits decide where each branch sits, not the PR heads on origin. A PR br
 
 A `__` branch at the very bottom of the stack, whose copy sits on the same base, cannot be told apart from a main-stack branch, and comes back as one.
 
+Where origin holds a backup of the wip, `recover` says so, because step 12's `restore --origin` brings back everything, these limits included.
+
+### 12. Back up the stack to origin
+
+```shell
+stack-plan backup
+```
+
+`backup` takes a snapshot, as step 9 describes, and pushes it to origin under `refs/stackplan-backup/<wip>/`: every branch tip, the notes, and the manifest as a commit holding `manifest.json`. Origin keeps one backup per wip branch. Each backup replaces the previous one, and drops the refs of branches deleted since. The default refspec fetches none of these refs, so they never show up in a clone, but anyone who can read the repository can fetch them, unpushed stack commits included.
+
+On a fresh clone:
+
+```shell
+git checkout <you>/wip
+stack-plan restore --origin
+```
+
+`restore --origin` fetches the backup of the checked-out wip and restores it the way `restore` restores a snapshot: every branch by name, the notes, the config and the plan. `-n` compares only.
+
+It refuses where wip holds commits the backup lacks, because restoring resets wip to the backup's tip. `-f` restores anyway, and prints the `git reset --keep` that puts wip back where it was, with the restored stack below it. Run `stack-plan export` then to see how the stack sits under the newer wip.
+
 ## Where things live
 
 - The plan: `.agent-context/active-work-context/stackplan.txt` in the repository it was exported from, plus `stackplan.txt.bak`. It is gitignored scratch.
 - The snapshots: refs under `refs/stackplan-snapshot/`, and a manifest per snapshot in `.agent-context/active-work-context/snapshots/`.
+- The backups: refs under `refs/stackplan-backup/<wip>/` on origin, and the copy the last `restore --origin` fetched under the same name locally.
 - The rebase log: `stackplan-rebases.log` beside the plan, one `[yymmdd hhmm] <sha>` line per rebase `stack-plan apply` ran, newest first. Each SHA is the wip tip from before that rebase, the one to hand `git restore --source=` to go back.
-- The notes: `refs/notes/target`, shared across worktrees. Notes stay local, because the default push refspec leaves `refs/notes/*` out.
+- The notes: `refs/notes/target`, shared across worktrees. Notes stay local, because the default push refspec leaves `refs/notes/*` out. Only a backup carries them to origin.
 - The stack order: `stackplan.order` and, while a branch waits to be created, `stackplan.new`, in the repository's git config. While a saved order waits for its rebase, `stackplan.built` holds the order the history still has.
 - The stops: `branch.<name>.stackStop` in the repository's git config for a stop at a branch's end, and `refs/notes/stackplan-stop` for a stop after a commit.
 - The adoptions: `branch.<name>.stackAdopt` in the repository's git config, until the `verify` after they are picked in.

@@ -197,6 +197,9 @@ const USAGE = [
   '               --list shows them, and --drop <stamp>... removes them',
   '  restore [<stamp>]  put back everything the snapshot recorded, the latest one by default;',
   '               -n only compares the branches and the wip tree with it',
+  '  restore --origin  put back the backup of the checked-out wip from origin, as on a fresh clone; refuses where',
+  '               wip holds commits the backup lacks, unless -f; -n only compares',
+  '  backup       take a snapshot and push it to origin in place of the previous backup of this wip',
   '  generate-commands (gc)  write branchcommands.md with the /pr-review, /pr-summary and pr-create lines',
   '               for each stack branch and extracted copy',
   '  push-commands (pc)  print the command each stack branch and extracted copy needs to match origin',
@@ -245,7 +248,8 @@ const ALLOWED_FLAGS: Record<string, string[]> = {
   needs: ['--base', '--clear'],
   mode: ['full', 'short'],
   snapshot: ['--base', '--list', '--drop'],
-  restore: ['--base', '--dry-run'],
+  restore: ['--base', '--dry-run', '--origin', '--anyway'],
+  backup: ['--base'],
   'generate-commands': ['--base'],
   'push-commands': ['--base'],
   recover: ['--base', '--apply'],
@@ -333,6 +337,18 @@ if (!command.startsWith('_')) {
     usageError('snapshot takes stamps only with --drop, and --drop needs them');
   if (command === 'restore' && snapshotTargets.length > 1)
     usageError('restore takes at most one snapshot stamp');
+  if (
+    command === 'restore' &&
+    rest.includes('--origin') &&
+    snapshotTargets.length
+  )
+    usageError('restore --origin takes no stamp; origin holds one backup');
+  if (
+    command === 'restore' &&
+    rest.includes('--anyway') &&
+    !rest.includes('--origin')
+  )
+    usageError('-f applies only to restore --origin');
   if (fromCopy && rest.includes('--rebase'))
     usageError('--rebase does not apply to --from-copy');
   const rebasesWithApply = ['cut', 'sync'].includes(command) || fromCopy;
@@ -5797,6 +5813,10 @@ const recoverStack = (apply: boolean) => {
   console.log(
     'Notes, needs, waiting and unfinished flags and stops are not on GitHub, so recover cannot bring them back.',
   );
+  if (hasBackupOnOrigin(wip))
+    attention(
+      `origin holds a backup of ${wip}; stack-plan restore --origin brings back every branch, the notes and the config instead`,
+    );
 
   if (!toCreate.length) {
     good('nothing to recover');
@@ -7877,8 +7897,7 @@ const compareWithSnapshot = (snapshot: Snapshot, current: string[]) => {
   return added;
 };
 
-const restoreSnapshot = (stamp?: string) => {
-  const snapshot = readSnapshot(stamp);
+const restoreSnapshot = (snapshot: Snapshot) => {
   const wip = snapshot.checkedOut;
   const current = branchExists(wip) ? snapshotBranches(wip) : [];
   const added = compareWithSnapshot(snapshot, current);
@@ -7936,6 +7955,93 @@ const snapshotCommand = () => {
   announceSnapshot(takeSnapshot());
 };
 
+const BACKUP_REFS = 'refs/stackplan-backup';
+const backupRefs = (wip: string) => `${BACKUP_REFS}/${wip}`;
+
+const gitWithInput = (input: string, ...args: string[]) => {
+  traceGit(args);
+  try {
+    return execFileSync('git', args, {
+      input,
+      encoding: 'utf8',
+      stdio: ['pipe', 'pipe', 'pipe'],
+    }).trim();
+  } catch (error) {
+    const stderr = (error as { stderr?: string }).stderr?.trim();
+    throw new Error(
+      `git ${args.join(' ')} failed${stderr ? `: ${stderr}` : ''}`,
+    );
+  }
+};
+
+// A ref cannot point at the manifest file, so a backup carries it as a commit whose tree holds manifest.json.
+const manifestCommit = (stamp: string) => {
+  const blob = git('hash-object', '-w', manifestPath(stamp)).trim();
+  const tree = gitWithInput(`100644 blob ${blob}\tmanifest.json\n`, 'mktree');
+  return git('commit-tree', '-m', `stack-plan snapshot ${stamp}`, tree).trim();
+};
+
+// Pushes a fresh snapshot to origin in place of the previous backup of this wip, pruning refs of branches gone since.
+const backupStack = () => {
+  heading('Backup');
+  const snapshot = takeSnapshot();
+  announceSnapshot(snapshot);
+  const snapshotRefs = `${SNAPSHOT_REFS}/${snapshot.stamp}`;
+  git('update-ref', `${snapshotRefs}/manifest`, manifestCommit(snapshot.stamp));
+  const refs = backupRefs(snapshot.checkedOut);
+  git('push', '--prune', 'origin', `+${snapshotRefs}/*:${refs}/*`);
+  good(
+    `pushed snapshot ${snapshot.stamp} to ${refs} on origin, in place of the previous backup`,
+  );
+  console.log(
+    'Anyone who can read the repository can fetch it. On a fresh clone, stack-plan restore --origin puts it back.',
+  );
+};
+
+const hasBackupOnOrigin = (wip: string) => {
+  try {
+    return Boolean(
+      git('ls-remote', 'origin', `${backupRefs(wip)}/manifest`).trim(),
+    );
+  } catch {
+    return false;
+  }
+};
+
+const fetchBackup = (wip: string): Snapshot => {
+  const refs = backupRefs(wip);
+  git('fetch', '--prune', 'origin', `+${refs}/*:${refs}/*`);
+  if (!gitSucceeds('rev-parse', '--verify', '-q', `${refs}/manifest`))
+    throw new Error(
+      `origin holds no backup of ${wip}; stack-plan recover rebuilds the stack from the open PRs`,
+    );
+  return JSON.parse(git('show', `${refs}/manifest:manifest.json`)) as Snapshot;
+};
+
+// Restores the backup of the checked-out wip; the fetched refs keep every commit it names reachable.
+const restoreFromOrigin = () => {
+  const wip = currentBranch();
+  const snapshot = fetchBackup(wip);
+  const before = tipOf(wip);
+  const backedUp = snapshot.branches[wip];
+  const moved =
+    before !== backedUp &&
+    !gitSucceeds('merge-base', '--is-ancestor', before, backedUp);
+  if (moved && !dryRun && !rest.includes('--anyway'))
+    throw new Error(
+      `${wip} holds commits the backup from ${snapshot.stamp} lacks, and restoring resets it to ${backedUp.slice(0, 10)}. Run stack-plan restore --origin -f to restore anyway, or stack-plan recover to rebuild the stack from the open PRs`,
+    );
+  if (moved)
+    attention(
+      `${wip} holds commits the backup lacks; restoring resets it to ${yellow(backedUp.slice(0, 10))}`,
+    );
+  restoreSnapshot(snapshot);
+  if (moved && !dryRun)
+    console.log(
+      `To put ${wip} back where it was, with the restored stack below it: git reset --keep ${before}`,
+    );
+};
+
 const setMode = () => {
   const [wanted] = rest;
   if (wanted === 'full') git('config', MODE_KEY, 'full');
@@ -7978,7 +8084,11 @@ try {
   else if (command === 'unmark') unmarkBranches(branchesToMark);
   else if (command === 'needs') declareNeeds(needsArgs);
   else if (command === 'snapshot') snapshotCommand();
-  else if (command === 'restore') restoreSnapshot(snapshotTargets[0]);
+  else if (command === 'restore' && rest.includes('--origin'))
+    restoreFromOrigin();
+  else if (command === 'restore')
+    restoreSnapshot(readSnapshot(snapshotTargets[0]));
+  else if (command === 'backup') backupStack();
   else if (command === 'generate-commands') generateCommands();
   else if (command === 'push-commands') printOriginCommands();
   else if (command === 'recover') recoverStack(rest.includes('--apply'));
