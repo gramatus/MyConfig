@@ -571,6 +571,48 @@ test('export names a force push, not sync, for a stack branch whose commit was a
   );
 });
 
+const REWORDED = 'add a\n\nWith a body line.';
+
+/** `p1`, the only layer, is pushed, so its origin copy holds the commit 'add a' with no body. */
+const pushedLayer = (t: TestContext) => {
+  const repo = makeRepo(t);
+  buildStack(repo, [
+    { branch: 'p1', subject: 'add a', files: { 'a.txt': 'a\n' } },
+  ]);
+  repo.addOrigin();
+  repo.git('push', '-q', '-u', 'origin', 'main', 'p1');
+  return repo;
+};
+
+test('export names a force push, not sync, for a pushed stack branch whose commit was reworded locally, since sync would take back the old message', (t) => {
+  const repo = pushedLayer(t);
+  run(repo, 'export');
+  const dir = join(repo.dir, '.agent-context/active-work-context/rewords');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'a.txt'), `reword ${tip(repo, 'p1')}\n${REWORDED}\n`);
+  run(repo, 'apply');
+
+  run(repo, 'export');
+
+  assert.equal(
+    lineAbove(repo, 'p1'),
+    '# origin: 1 commit message changed locally → git push --force-with-lease origin p1',
+  );
+});
+
+test("export still names sync for a stack branch whose commit someone reworded on origin, since the new message is origin's and a force push would drop it", (t) => {
+  const repo = pushedLayer(t);
+  const clone = repo.cloneOrigin();
+  clone.git('checkout', '-q', 'p1');
+  clone.git('commit', '-q', '--amend', '-m', REWORDED);
+  clone.git('push', '-q', '--force', 'origin', 'p1');
+  repo.git('fetch', '-q', 'origin');
+
+  run(repo, 'export');
+
+  assert.match(lineAbove(repo, 'p1'), /^# origin: same files as origin\/p1 → /);
+});
+
 test('export reads a pushed branch named like a directory in the tree, which git would take for a path', (t) => {
   const repo = makeRepo(t);
   buildStack(repo, [
