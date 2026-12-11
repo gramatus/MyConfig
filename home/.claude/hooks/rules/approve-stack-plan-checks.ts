@@ -4,7 +4,11 @@
 import type { ConsumerRuleFile } from '../../../../.agent-harness/.claude/hooks/src/rule-kit';
 
 const DRY_RUN = new Set(['-n', '--dry-run']);
-const VERB_ALIASES: Record<string, string> = { s: 'save', v: 'verify' };
+const VERB_ALIASES: Record<string, string> = {
+  s: 'save',
+  v: 'verify',
+  pc: 'push-commands',
+};
 
 /** Returns whether git would read `name` as a plain branch, ref or snapshot stamp, never as a flag or a range. */
 function isPlainName(name: string | undefined): name is string {
@@ -39,6 +43,8 @@ function isReadOnlyForm(verb: string, rest: string[]): boolean {
   switch (verb) {
     case 'todo':
     case 'mode':
+    case 'push-commands':
+    case 'recover':
       return rest.length === 0;
     case 'save':
     case 'preview':
