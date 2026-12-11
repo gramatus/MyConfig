@@ -106,7 +106,7 @@ type Review = {
   submitted_at: string;
 };
 
-type GitHubEvent = {
+export type GitHubEvent = {
   type: string;
   created_at: string;
   repo: { name: string };
@@ -283,7 +283,7 @@ const branchName = (ref: string | null | undefined) =>
   (ref ?? 'unknown').replace(/^refs\/heads\//, '');
 
 /** Turns one Events API entry into an activity, or undefined for the event types not shown. */
-const activityFromEvent = (event: GitHubEvent): Activity | undefined => {
+export const activityFromEvent = (event: GitHubEvent): Activity | undefined => {
   const repo = event.repo.name;
   const repoUrl = `https://github.com/${repo}`;
   const base = { time: event.created_at, repo };
@@ -366,7 +366,7 @@ const richness = (activity: Activity) =>
   (activity.detail ? 1000 : 0) + activity.title.length;
 
 /** Keeps one activity per kind and address, preferring the one that says more, such as a review with its PR title. */
-const deduplicate = (activities: Activity[]) => {
+export const deduplicate = (activities: Activity[]) => {
   const byKey = new Map<string, Activity>();
   for (const activity of activities.toSorted(byTime)) {
     const isRepeatable = activity.kind === 'push' || activity.kind === 'branch';
@@ -387,7 +387,7 @@ export const clockTime = (time: string) =>
   }).format(Date.parse(time));
 
 /** Folds the pushes, or branch changes, one repository saw in the same minute into one line, as a rebase of a stack makes many. */
-const foldBursts = (activities: Activity[]) => {
+export const foldBursts = (activities: Activity[]) => {
   const folded: Activity[] = [];
   const burstByKey = new Map<string, { activity: Activity; names: string[] }>();
   for (const activity of activities) {
@@ -451,7 +451,7 @@ const downloadActivities = async (
 const activityCacheKey = (date: string) => `activity-${date}`;
 
 /** Accepts a cached day for good once it was fetched after the day settled, and otherwise only while recent. */
-const isDayCacheFresh = (date: string) => {
+export const isDayCacheFresh = (date: string) => {
   const dayEndMs = daysWindow(date, date).endMs;
   return (cachedAt: Date) =>
     cachedAt.getTime() >= dayEndMs + DAY_SETTLES_AFTER_MS ||

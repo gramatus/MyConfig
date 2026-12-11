@@ -4,7 +4,7 @@ import { cachedFetch } from './cache.mts';
 import { fetchViewerLogin, runGh } from './github-api.mts';
 import { mapWithConcurrency, type Style } from './run-log.mts';
 
-type CheckContext =
+export type CheckContext =
   | {
       __typename: 'CheckRun';
       name: string;
@@ -19,7 +19,7 @@ type CheckContext =
       createdAt: string;
     };
 
-type RequestedReviewer =
+export type RequestedReviewer =
   | { __typename: 'User'; login: string }
   | { __typename: 'Team'; slug: string }
   | { __typename: 'Bot' | 'Mannequin' };
@@ -59,8 +59,8 @@ type PrStatus = {
   };
 };
 
-type AuthoredPr = PullRequest & PrStatus;
-type ReviewRequestedPr = PullRequest & ReviewRequests & PrStatus;
+export type AuthoredPr = PullRequest & PrStatus;
+export type ReviewRequestedPr = PullRequest & ReviewRequests & PrStatus;
 
 const PR_LIST_FIELDS = `
   id number title url isDraft updatedAt baseRefName
@@ -328,7 +328,7 @@ const problemReasons = (problems: Problem[], failedCheckNames: string[]) =>
       : PROBLEMS[problem].toLowerCase(),
   );
 
-const stagePr = (pr: AuthoredPr): StagedPr => {
+export const stagePr = (pr: AuthoredPr): StagedPr => {
   if (pr.isDraft) {
     return { pr, stage: 'draft', problems: [], reasons: [] };
   }
@@ -378,7 +378,7 @@ const requestedTeams = (pr: ReviewRequestedPr) =>
   );
 
 /** Marks a review request reviewable now when its checks have finished green and it merges cleanly. */
-const classifyReviewRequest = (
+export const classifyReviewRequest = (
   pr: ReviewRequestedPr,
   viewerLogin: string,
 ): ReviewPr => {
