@@ -64,6 +64,20 @@ export const box = (title: string, lines: string[], borderStyle?: Style) => {
   console.log(border(`╰${'─'.repeat(innerWidth + 2)}╯`));
 };
 
+const SPARK_BARS = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+
+/** Draws one bar per value, scaled to the largest, with a dot for zero so an empty day differs from a quiet one. */
+export const sparkline = (values: number[]) => {
+  const largest = Math.max(0, ...values);
+  return values
+    .map((value) =>
+      value === 0
+        ? '·'
+        : SPARK_BARS[Math.ceil((value / largest) * SPARK_BARS.length) - 1],
+    )
+    .join('');
+};
+
 export type Column = { header: string; align?: 'left' | 'right' };
 
 /** Draws rows under `columns` in a table with rounded borders; cells may carry styling. */

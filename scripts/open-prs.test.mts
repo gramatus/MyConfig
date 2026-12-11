@@ -6,10 +6,13 @@ import {
   type CheckContext,
   classifyReviewRequest,
   isStale,
+  oldestOpenDays,
   type PullRequest,
   type RequestedReviewer,
+  type ReviewedPr,
   type ReviewRequestedPr,
   stagePr,
+  updatedSinceReview,
 } from './lib/open-prs.mts';
 
 const VIEWER = 'me';
@@ -305,6 +308,83 @@ describe('isStale - takes a PR - returns whether it has gone untouched for two w
     assert.equal(
       isStale(pullRequest({ updatedAt: '2026-12-02T10:00:00Z' })),
       false,
+    );
+  });
+});
+
+describe('oldestOpenDays - takes open PRs - returns how many days the longest-open one has been open', () => {
+  test('counts from when the oldest PR was opened, skipping PRs cached before the creation time was fetched', (t) => {
+    t.mock.timers.enable({
+      apis: ['Date'],
+      now: Date.parse('2026-12-24T10:00:00Z'),
+    });
+
+    assert.equal(
+      oldestOpenDays([
+        pullRequest({ createdAt: '2026-12-20T10:00:00Z' }),
+        pullRequest({ createdAt: '2026-12-01T10:00:00Z' }),
+        pullRequest(),
+      ]),
+      23,
+    );
+  });
+
+  test('has no answer if no PR carries its creation time', () => {
+    assert.equal(oldestOpenDays([pullRequest()]), undefined);
+  });
+});
+
+type Review = ReviewedPr['reviews']['nodes'][number];
+
+const review = (overrides: Partial<Review> = {}): Review => ({
+  state: 'APPROVED',
+  submittedAt: '2026-12-01T10:00:00Z',
+  author: { login: VIEWER },
+  commit: { oid: 'old' },
+  ...overrides,
+});
+
+const reviewedPr = (reviews: Review[], headRefOid = 'new'): ReviewedPr => ({
+  ...pullRequest(),
+  headRefOid,
+  reviews: { nodes: reviews },
+});
+
+describe('updatedSinceReview - takes a PR you reviewed and your login - returns it where commits landed after your latest review', () => {
+  test('shows a PR you approved once its head has moved past the commit you approved, because the approval no longer covers what would merge', () => {
+    assert.deepEqual(updatedSinceReview(reviewedPr([review()]), VIEWER), {
+      pr: reviewedPr([review()]),
+      reviewState: 'approved',
+      reviewedAt: '2026-12-01T10:00:00Z',
+    });
+  });
+
+  test('leaves out a PR whose head is still the commit you reviewed', () => {
+    assert.equal(
+      updatedSinceReview(reviewedPr([review()], 'old'), VIEWER),
+      undefined,
+    );
+  });
+
+  test('judges by your latest review, so a review of the current head hides it even after an earlier one on an older commit', () => {
+    const reviews = [
+      review({ state: 'CHANGES_REQUESTED' }),
+      review({ commit: { oid: 'new' }, submittedAt: '2026-12-02T10:00:00Z' }),
+    ];
+
+    assert.equal(updatedSinceReview(reviewedPr(reviews), VIEWER), undefined);
+  });
+
+  test('ignores reviews by others and your own unsubmitted draft review', () => {
+    const reviews = [
+      review({ state: 'CHANGES_REQUESTED' }),
+      review({ author: { login: 'other' }, commit: { oid: 'new' } }),
+      review({ state: 'PENDING', submittedAt: null, commit: { oid: 'new' } }),
+    ];
+
+    assert.equal(
+      updatedSinceReview(reviewedPr(reviews), VIEWER)?.reviewState,
+      'changes requested',
     );
   });
 });

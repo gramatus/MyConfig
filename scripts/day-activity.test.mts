@@ -9,6 +9,7 @@ import {
   type GitHubEvent,
   isDayCacheFresh,
   parseDay,
+  workPerDay,
 } from './lib/day-activity.mts';
 
 const REPO = 'helse-sorost/portal';
@@ -238,5 +239,22 @@ describe('foldBursts - takes a day of activities - returns them with each burst 
     ];
 
     assert.deepEqual(foldBursts(activities), activities);
+  });
+});
+
+describe('workPerDay - takes each day of activities - returns how much work each day holds for the week sparkline', () => {
+  test('leaves out pushes and branch changes, because they repeat the commits and a stack rebase makes dozens', () => {
+    assert.deepEqual(
+      workPerDay([
+        [
+          activity({ kind: 'commit' }),
+          activity({ kind: 'push' }),
+          activity({ kind: 'branch' }),
+          activity({ kind: 'review' }),
+        ],
+        [],
+      ]),
+      [2, 0],
+    );
   });
 });

@@ -30,6 +30,8 @@ export type PullRequest = {
   title: string;
   url: string;
   isDraft: boolean;
+  /** Missing from copies cached before the field was fetched. */
+  createdAt?: string;
   updatedAt: string;
   baseRefName: string;
   author: { __typename: string; login: string } | null;
@@ -62,8 +64,20 @@ type PrStatus = {
 export type AuthoredPr = PullRequest & PrStatus;
 export type ReviewRequestedPr = PullRequest & ReviewRequests & PrStatus;
 
+export type ReviewedPr = PullRequest & {
+  headRefOid: string;
+  reviews: {
+    nodes: {
+      state: string;
+      submittedAt: string | null;
+      author: { login: string } | null;
+      commit: { oid: string } | null;
+    }[];
+  };
+};
+
 const PR_LIST_FIELDS = `
-  id number title url isDraft updatedAt baseRefName
+  id number title url isDraft createdAt updatedAt baseRefName
   author { __typename login }
   repository { nameWithOwner defaultBranchRef { name } }`;
 
@@ -71,6 +85,10 @@ const REVIEW_REQUEST_FIELDS = `${PR_LIST_FIELDS}
   reviewRequests(first: 20) {
     nodes { requestedReviewer { __typename ... on User { login } ... on Team { slug } } }
   }`;
+
+const REVIEWED_FIELDS = `${PR_LIST_FIELDS}
+  headRefOid
+  reviews(last: 50) { nodes { state submittedAt author { login } commit { oid } } }`;
 
 const PR_STATUS_FIELDS = `
   id mergeable mergeStateStatus reviewDecision
@@ -100,6 +118,8 @@ const STATUS_CONCURRENCY = 6;
 const AUTHORED_SEARCH = 'is:pr is:open archived:false author:@me';
 const REVIEW_SEARCH =
   'is:pr is:open archived:false -is:draft review-requested:@me';
+const REVIEWED_SEARCH =
+  'is:pr is:open archived:false reviewed-by:@me -author:@me -review-requested:@me';
 
 const OPEN_PRS_CACHE_KEY = 'open-prs';
 const OPEN_PRS_MAX_AGE_MS = 30 * 60 * 1000;
@@ -143,6 +163,7 @@ export const PROBLEMS = {
 export type Problem = keyof typeof PROBLEMS;
 
 export const REVIEW_MARKER = { marker: '●', style: 'cyan' } as const;
+export const RE_REVIEW_MARKER = { marker: '↻', style: 'yellow' } as const;
 
 export type StagedPr = {
   pr: PullRequest;
@@ -159,11 +180,18 @@ export type ReviewPr = {
   reasons: string[];
 };
 
+export type ReReviewPr = {
+  pr: PullRequest;
+  reviewState: string;
+  reviewedAt: string;
+};
+
 export type OpenPrs = {
   fetchedAt: string;
   viewerLogin: string;
   authored: StagedPr[];
   reviewRequests: ReviewPr[];
+  updatedSinceReview: ReReviewPr[];
   botReviewCount: number;
 };
 
@@ -171,6 +199,8 @@ type OpenPrsDownload = {
   viewerLogin: string;
   authored: AuthoredPr[];
   reviewRequested: ReviewRequestedPr[];
+  /** Missing from copies cached before the re-review search was added. */
+  reviewed?: ReviewedPr[];
   botReviewCount: number;
 };
 
@@ -245,14 +275,16 @@ const downloadOpenPrs = async (
   onProgress: (status: string) => void,
 ): Promise<OpenPrsDownload> => {
   onProgress('Searching your PRs and review requests');
-  const [viewerLogin, listedPrs, reviewRequestedPrs] = await Promise.all([
-    fetchViewerLogin(),
-    searchPullRequests<PullRequest>(AUTHORED_SEARCH, PR_LIST_FIELDS),
-    searchPullRequests<PullRequest & ReviewRequests>(
-      REVIEW_SEARCH,
-      REVIEW_REQUEST_FIELDS,
-    ),
-  ]);
+  const [viewerLogin, listedPrs, reviewRequestedPrs, reviewed] =
+    await Promise.all([
+      fetchViewerLogin(),
+      searchPullRequests<PullRequest>(AUTHORED_SEARCH, PR_LIST_FIELDS),
+      searchPullRequests<PullRequest & ReviewRequests>(
+        REVIEW_SEARCH,
+        REVIEW_REQUEST_FIELDS,
+      ),
+      searchPullRequests<ReviewedPr>(REVIEWED_SEARCH, REVIEWED_FIELDS),
+    ]);
 
   const humanReviewPrs = reviewRequestedPrs.filter(
     (pr) => pr.author?.__typename !== 'Bot',
@@ -265,6 +297,7 @@ const downloadOpenPrs = async (
     viewerLogin,
     authored: withStatus(listedPrs, statuses),
     reviewRequested: withStatus(humanReviewPrs, statuses),
+    reviewed,
     botReviewCount: reviewRequestedPrs.length - humanReviewPrs.length,
   };
 };
@@ -400,14 +433,48 @@ export const classifyReviewRequest = (
   };
 };
 
+/** Returns the PR with your latest submitted review where commits have landed since it, and otherwise undefined. */
+export const updatedSinceReview = (
+  pr: ReviewedPr,
+  viewerLogin: string,
+): ReReviewPr | undefined => {
+  const latest = pr.reviews.nodes
+    .filter(
+      (review) =>
+        review.author?.login === viewerLogin &&
+        review.state !== 'PENDING' &&
+        review.submittedAt &&
+        review.commit,
+    )
+    .at(-1);
+  if (!latest?.submittedAt || latest.commit?.oid === pr.headRefOid) {
+    return undefined;
+  }
+  return {
+    pr,
+    reviewState: latest.state.toLowerCase().replaceAll('_', ' '),
+    reviewedAt: latest.submittedAt,
+  };
+};
+
 export const byNewestUpdate = (a: PullRequest, b: PullRequest) =>
   b.updatedAt.localeCompare(a.updatedAt);
 
-export const daysSinceUpdate = (pr: PullRequest) =>
-  Math.floor((Date.now() - Date.parse(pr.updatedAt)) / DAY_MS);
+export const daysSince = (time: string) =>
+  Math.floor((Date.now() - Date.parse(time)) / DAY_MS);
+
+export const daysSinceUpdate = (pr: PullRequest) => daysSince(pr.updatedAt);
 
 export const isStale = (pr: PullRequest) =>
   daysSinceUpdate(pr) >= STALE_AFTER_DAYS;
+
+/** Returns how many days the longest-open PR has been open, or undefined where none carries its creation time. */
+export const oldestOpenDays = (prs: PullRequest[]) => {
+  const ages = prs.flatMap((pr) =>
+    pr.createdAt ? [daysSince(pr.createdAt)] : [],
+  );
+  return ages.length > 0 ? Math.max(...ages) : undefined;
+};
 
 /** Loads your open PRs and review requests, from a cache younger than half an hour unless `refresh` is set. */
 export const loadOpenPrs = async (
@@ -430,6 +497,9 @@ export const loadOpenPrs = async (
     reviewRequests: data.reviewRequested
       .toSorted(byNewestUpdate)
       .map((pr) => classifyReviewRequest(pr, data.viewerLogin)),
+    updatedSinceReview: (data.reviewed ?? [])
+      .toSorted(byNewestUpdate)
+      .flatMap((pr) => updatedSinceReview(pr, data.viewerLogin) ?? []),
     botReviewCount: data.botReviewCount,
   };
 };

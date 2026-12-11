@@ -24,15 +24,20 @@ import {
   loadDaysActivity,
   parseDay,
   todayInOslo,
+  workPerDay,
 } from './day-activity.mts';
 import { repoLabel } from './github-api.mts';
 import {
+  daysSince,
   daysSinceUpdate,
   isStale,
   loadOpenPrs,
+  oldestOpenDays,
   type OpenPrs,
   type Problem,
   PROBLEMS,
+  RE_REVIEW_MARKER,
+  type ReReviewPr,
   REVIEW_MARKER,
   type ReviewPr,
   type Stage,
@@ -49,7 +54,7 @@ import {
   type PickItem,
   type PromptShortcut,
 } from './pick.mts';
-import { box, failed, paint, wait } from './run-log.mts';
+import { box, failed, paint, sparkline, wait } from './run-log.mts';
 
 export type BrowserStart =
   { view: 'home' } | { view: 'prs' } | { view: 'day'; date: string };
@@ -57,6 +62,8 @@ export type BrowserStart =
 type Session = {
   openPrs: OpenPrs;
   today: DayActivity;
+  /** The days before today in the stats box's week, oldest first. */
+  pastWeek: DayActivity[];
   filters: BrowserFilters;
   coreTeamLogins: ReadonlySet<string>;
   /** A fetch that failed, shown once above the next menu instead of ending the program. */
@@ -102,7 +109,7 @@ const count = (value: number, style: Parameters<typeof paint>[0]) =>
 
 /** Returns what the session's filters let through, and how many PRs and activities they hide. */
 const visibleWork = (session: Session) => {
-  const { authored, reviewRequests } = filterOpenPrs(
+  const { authored, reviewRequests, updatedSinceReview } = filterOpenPrs(
     session.openPrs,
     session.filters,
     session.coreTeamLogins,
@@ -116,10 +123,31 @@ const visibleWork = (session: Session) => {
     authored.length +
     session.openPrs.reviewRequests.length -
     reviewRequests.length +
+    session.openPrs.updatedSinceReview.length -
+    updatedSinceReview.length +
     session.today.activities.length -
     todayActivities.length;
-  return { authored, reviewRequests, todayActivities, hiddenCount };
+  return {
+    authored,
+    reviewRequests,
+    updatedSinceReview,
+    todayActivities,
+    hiddenCount,
+  };
 };
+
+const weekStats = (session: Session, todayActivities: Activity[]) =>
+  paint(
+    'dim',
+    `· week ${sparkline(
+      workPerDay([
+        ...session.pastWeek.map((day) =>
+          filterActivities(day.activities, session.filters),
+        ),
+        todayActivities,
+      ]),
+    )}`,
+  );
 
 const prStatsLine = (authored: StagedPr[]) => {
   const inStage = STAGE_ORDER.map((stage) => {
@@ -128,11 +156,14 @@ const prStatsLine = (authored: StagedPr[]) => {
     return `${paint(style, marker)} ${count(stageCount.length, style)} ${paint('dim', stageHeading.toLowerCase())}`;
   });
   const staleCount = authored.filter(({ pr }) => isStale(pr)).length;
-  return `${paint('bold', 'Your PRs ')}  ${paint('bold', String(authored.length))} open  ${inStage.join('  ')}  ${paint('dim', `· ${staleCount} stale`)}`;
+  const oldest = oldestOpenDays(authored.map(({ pr }) => pr));
+  const age = oldest === undefined ? '' : ` · oldest ${oldest}d`;
+  return `${paint('bold', 'Your PRs ')}  ${paint('bold', String(authored.length))} open  ${inStage.join('  ')}  ${paint('dim', `· ${staleCount} stale${age}`)}`;
 };
 
 const reviewStatsLine = (
   reviewRequests: ReviewPr[],
+  updatedSinceReview: ReReviewPr[],
   botReviewCount: number,
 ) => {
   const forYou = reviewRequests.filter(
@@ -143,6 +174,7 @@ const reviewStatsLine = (
     `${paint('bold', 'Reviews  ')}  ${paint(REVIEW_MARKER.style, REVIEW_MARKER.marker)} ${count(reviewableNow.length, 'green')} you can review now`,
     `${count(forYou.length, REVIEW_MARKER.style)} asked of you`,
     `${count(reviewRequests.length - forYou.length, REVIEW_MARKER.style)} for your teams`,
+    `${count(updatedSinceReview.length, RE_REVIEW_MARKER.style)} updated since your review`,
     paint('dim', `${botReviewCount} from bots left out`),
   ].join(paint('dim', ' · '));
 };
@@ -176,8 +208,12 @@ const drawStats = (session: Session) => {
     `GitHub · ${session.openPrs.viewerLogin} · PRs fetched ${fetchedAgo(session.openPrs.fetchedAt)}`,
     [
       prStatsLine(visible.authored),
-      reviewStatsLine(visible.reviewRequests, session.openPrs.botReviewCount),
-      `${paint('bold', 'Today    ')}  ${activitySummary(visible.todayActivities)}`,
+      reviewStatsLine(
+        visible.reviewRequests,
+        visible.updatedSinceReview,
+        session.openPrs.botReviewCount,
+      ),
+      `${paint('bold', 'Today    ')}  ${activitySummary(visible.todayActivities)}  ${weekStats(session, visible.todayActivities)}`,
       filterStatsLine(session.filters, visible.hiddenCount),
     ],
     'dim',
@@ -275,8 +311,9 @@ const stackedOn = ({ pr }: StagedPr) =>
     ? `on ${pr.baseRefName}`
     : undefined;
 
-const updatedAgo = (days: number) =>
-  days === 0 ? 'updated today' : `updated ${days}d ago`;
+const daysAgo = (days: number) => (days === 0 ? 'today' : `${days}d ago`);
+
+const updatedAgo = (days: number) => `updated ${daysAgo(days)}`;
 
 const stagedPrItem = (staged: StagedPr): PickItem => {
   const { marker, style, heading: stageHeading } = STAGES[staged.stage];
@@ -305,6 +342,16 @@ const reviewItem = (review: ReviewPr): PickItem => ({
     .filter(Boolean)
     .join(' · '),
   url: review.pr.url,
+});
+
+const reReviewItem = (reReview: ReReviewPr): PickItem => ({
+  label: `${paint(RE_REVIEW_MARKER.style, RE_REVIEW_MARKER.marker)} ${paint('bold', `${repoLabel(reReview.pr.repository.nameWithOwner)}#${reReview.pr.number}`)}  ${reReview.pr.title}`,
+  description: [
+    `by ${reReview.pr.author?.login ?? 'ghost'}`,
+    `you ${reReview.reviewState} ${daysAgo(daysSince(reReview.reviewedAt))}`,
+    updatedAgo(daysSinceUpdate(reReview.pr)),
+  ].join(' · '),
+  url: reReview.pr.url,
 });
 
 const WEEKDAY_FORMAT = new Intl.DateTimeFormat('nb-NO', {
@@ -527,26 +574,43 @@ const reviewLists = (session: Session) => {
 const reviewsMenu = async (session: Session) => {
   for (;;) {
     const lists = reviewLists(session);
-    const choice = await menu<keyof typeof lists>(session, 'Reviews', [
-      countedChoice(
-        'You can review now',
-        'now',
-        lists.now.reviews.length,
-        'asked of you, checks green, no conflicts',
-      ),
-      countedChoice('Asked of you', 'you', lists.you.reviews.length),
-      countedChoice('For your teams', 'teams', lists.teams.reviews.length),
-      countedChoice('All', 'all', lists.all.reviews.length),
-    ]);
+    const choice = await menu<keyof typeof lists | 'updated'>(
+      session,
+      'Reviews',
+      [
+        countedChoice(
+          'You can review now',
+          'now',
+          lists.now.reviews.length,
+          'asked of you, checks green, no conflicts',
+        ),
+        countedChoice('Asked of you', 'you', lists.you.reviews.length),
+        countedChoice('For your teams', 'teams', lists.teams.reviews.length),
+        countedChoice('All', 'all', lists.all.reviews.length),
+        new Separator(),
+        countedChoice(
+          `${paint(RE_REVIEW_MARKER.style, RE_REVIEW_MARKER.marker)} Updated since your review`,
+          'updated',
+          visibleWork(session).updatedSinceReview.length,
+          'new commits on PRs you reviewed, with no new request',
+        ),
+      ],
+    );
     if (choice === FILTERS_CHANGED) {
       continue;
     }
     if (choice === undefined) {
       return;
     }
-    await showList(session, lists[choice].title, () =>
-      reviewLists(session)[choice].reviews.map(reviewItem),
-    );
+    if (choice === 'updated') {
+      await showList(session, 'Updated since your review', () =>
+        visibleWork(session).updatedSinceReview.map(reReviewItem),
+      );
+    } else {
+      await showList(session, lists[choice].title, () =>
+        reviewLists(session)[choice].reviews.map(reviewItem),
+      );
+    }
   }
 };
 
@@ -702,13 +766,17 @@ const filtersMenu = async (session: Session) => {
 
 const loadSession = (refresh: boolean): Promise<Session> =>
   wait('Loading your GitHub data', async (update) => {
-    const [openPrs, today, filters, coreTeamLogins] = await Promise.all([
-      loadOpenPrs(update, { refresh }),
-      loadDayActivity(todayInOslo(), () => {}, { refresh }),
-      loadBrowserFilters(),
-      loadCoreTeamLogins({ refresh }),
-    ]);
-    return { openPrs, today, filters, coreTeamLogins };
+    const week = lastDays(WEEK_DAYS);
+    const [openPrs, today, pastWeek, filters, coreTeamLogins] =
+      await Promise.all([
+        loadOpenPrs(update, { refresh }),
+        loadDayActivity(todayInOslo(), () => {}, { refresh }),
+        // Past days stay cached on refresh; a day not yet final fetches again anyway.
+        loadDaysActivity(week.slice(0, -1), () => {}),
+        loadBrowserFilters(),
+        loadCoreTeamLogins({ refresh }),
+      ]);
+    return { openPrs, today, pastWeek, filters, coreTeamLogins };
   });
 
 const homeMenu = async (session: Session) => {

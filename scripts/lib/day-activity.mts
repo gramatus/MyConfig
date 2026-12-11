@@ -520,6 +520,16 @@ export const loadDayActivity = async (
   return day;
 };
 
+// Pushes and branch changes repeat the commits they carry, and one stack rebase makes dozens.
+const ECHO_KINDS: ReadonlySet<Kind> = new Set(['push', 'branch']);
+
+/** Counts each day's activities for a sparkline, leaving out pushes and branch changes. */
+export const workPerDay = (days: Activity[][]) =>
+  days.map(
+    (activities) =>
+      activities.filter((activity) => !ECHO_KINDS.has(activity.kind)).length,
+  );
+
 /** Counts the activities of each kind, the most frequent first, leaving out kinds with none. */
 export const countsByKind = (activities: Activity[]) =>
   (Object.keys(KINDS) as Kind[])

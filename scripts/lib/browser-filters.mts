@@ -100,7 +100,7 @@ const isFromCoreTeam = (
   coreTeamLogins: ReadonlySet<string>,
 ) => coreTeamLogins.has(review.pr.author?.login ?? '');
 
-/** Keeps the PRs in the chosen scopes, and with `coreTeamsOnly` the review requests from core teams or asked of you; core-team PRs sort first. */
+/** Keeps the PRs in the chosen scopes, and with `coreTeamsOnly` the review requests from core teams or asked of you; core-team PRs sort first. Re-reviews take the scopes only. */
 export const filterOpenPrs = (
   openPrs: OpenPrs,
   filters: BrowserFilters,
@@ -122,7 +122,10 @@ export const filterOpenPrs = (
         Number(isFromCoreTeam(b, coreTeamLogins)) -
         Number(isFromCoreTeam(a, coreTeamLogins)),
     );
-  return { authored, reviewRequests };
+  const updatedSinceReview = openPrs.updatedSinceReview.filter(({ pr }) =>
+    isInScopes(filters, pr.repository.nameWithOwner),
+  );
+  return { authored, reviewRequests, updatedSinceReview };
 };
 
 export const filterActivities = (

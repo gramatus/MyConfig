@@ -53,6 +53,7 @@ const openPrs = (parts: Partial<OpenPrs>): OpenPrs => ({
   viewerLogin: 'me',
   authored: [],
   reviewRequests: [],
+  updatedSinceReview: [],
   botReviewCount: 0,
   ...parts,
 });
@@ -136,6 +137,30 @@ describe('filterOpenPrs - takes open PRs, the chosen filters and the core team l
     );
 
     assert.deepEqual(shown.reviewRequests, []);
+  });
+
+  test('shows PRs updated since your review in the chosen scopes, whoever wrote them, because you chose to review them', () => {
+    const reReview = (repo: string) => ({
+      pr: pullRequest(repo, 'outsider'),
+      reviewState: 'approved',
+      reviewedAt: '2026-12-01T10:00:00Z',
+    });
+
+    const shown = filterOpenPrs(
+      openPrs({
+        updatedSinceReview: [
+          reReview('helse-sorost/portal'),
+          reReview('someone/library'),
+        ],
+      }),
+      HOME_ONLY,
+      CORE_TEAM,
+    );
+
+    assert.deepEqual(
+      shown.updatedSinceReview.map(({ pr }) => pr.repository.nameWithOwner),
+      ['helse-sorost/portal'],
+    );
   });
 });
 
