@@ -6,6 +6,7 @@ import type { ConsumerRuleFile } from '../../../../.agent-harness/.claude/hooks/
 const DRY_RUN = new Set(['-n', '--dry-run']);
 const VERB_ALIASES: Record<string, string> = {
   s: 'save',
+  p: 'preview',
   v: 'verify',
   x: 'extract',
   pc: 'push-commands',

@@ -160,7 +160,7 @@ const USAGE = [
   '  --verbose echoes each git command it runs to stderr',
   '  export (e)   write the plan file',
   '  save (s)     write notes from the plan',
-  '  preview      save, then preview the rebase; -n also leaves the notes unwritten',
+  '  preview (p)  save, then preview the rebase; -n also leaves the notes unwritten',
   '  apply (a)    save, then rebase the stack; -f runs it despite a predicted conflict',
   '  continue (c) git rebase --continue after a stop or a conflict, then verify once the rebase is done',
   '  todo         show what is left of the todo of the rebase in progress',
@@ -207,6 +207,7 @@ const USAGE = [
 const EXPANSIONS: Record<string, string[]> = {
   e: ['export'],
   s: ['save'],
+  p: ['preview'],
   a: ['apply'],
   c: ['continue'],
   v: ['verify'],
