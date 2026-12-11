@@ -7,6 +7,7 @@ const DRY_RUN = new Set(['-n', '--dry-run']);
 const VERB_ALIASES: Record<string, string> = {
   s: 'save',
   v: 'verify',
+  x: 'extract',
   pc: 'push-commands',
 };
 

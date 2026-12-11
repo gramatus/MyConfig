@@ -175,7 +175,7 @@ const USAGE = [
   '               and merged branches cut, landed __ branches included; --apply then does it, and -f does it',
   '               despite a finding;',
   '               it fetches and prunes origin first, unless --no-fetch',
-  '  extract      check copying each __ branch onto the branch named without the prefix, off the stack;',
+  '  extract (x)  check copying each __ branch onto the branch named without the prefix, off the stack;',
   '               --apply then moves those branches, and -f moves the clean ones despite a finding;',
   '               --rebase also rebuilds each copy that sits on an older base on its current tip',
   "  extract --from-copy <__branch>...  check rewriting each named __ branch to take its copy's commits instead;",
@@ -210,6 +210,7 @@ const EXPANSIONS: Record<string, string[]> = {
   a: ['apply'],
   c: ['continue'],
   v: ['verify'],
+  x: ['extract'],
   gc: ['generate-commands'],
   pc: ['push-commands'],
 };

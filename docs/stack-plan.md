@@ -51,7 +51,7 @@ The usual round is `export`, edit, `preview`, `apply`, `verify`. `save` alone is
 
 To rebase without an editor, such as from a phone, add `--no-edit` to `apply`, and to `continue` after it. "Without an editor" under step 4 has the rest.
 
-`e`, `s`, `a`, `c` and `v` are short for `export`, `save`, `apply`, `continue` and `verify`. `gc` and `pc` are short for `generate-commands` and `push-commands`. `-n` is `--dry-run`, `-f` is `--anyway` and `-b` is `--base`. A flag that does not fit the command is refused rather than ignored. `--verbose` fits every command.
+`e`, `s`, `a`, `c`, `v` and `x` are short for `export`, `save`, `apply`, `continue`, `verify` and `extract`. `gc` and `pc` are short for `generate-commands` and `push-commands`. `-n` is `--dry-run`, `-f` is `--anyway` and `-b` is `--base`. A flag that does not fit the command is refused rather than ignored. `--verbose` fits every command.
 
 ## The problem it solves
 
