@@ -334,6 +334,48 @@ test("export says a conflict clears once the PR's base is pushed, where the PR's
   );
 });
 
+test('export names the push of every rebased copy below a PR pushed on top of them, even where no PR conflicts', (t) => {
+  const repo = makeRepo(t);
+  buildStack(repo, [
+    { branch: '__a', subject: 'add a', files: { 'a.txt': 'a\n' } },
+    { branch: '__b', subject: 'add b', files: { 'a.txt': 'a\nb\n' } },
+    { branch: '__c', subject: 'add c', files: { 'a.txt': 'a\nb\nc\n' } },
+  ]);
+  repo.addOrigin();
+  run(repo, 'extract', '--apply');
+  repo.git('push', '-q', '-u', 'origin', 'main', 'a', 'b', 'c');
+  landOnMain(repo, 'unrelated', { 'other.txt': 'other\n' });
+  repo.git('push', '-q', 'origin', 'main');
+  run(repo, 'extract', '--rebase', '--apply');
+  repo.git('push', '-q', '-f', 'origin', 'c');
+  repo.git('fetch', '-q', 'origin');
+  const pull = (number: number, head: string, base: string) => ({
+    number,
+    headRefName: head,
+    headRefOid: tip(repo, `origin/${head}`),
+    baseRefName: base,
+    mergedAt: '',
+    mergeCommit: null,
+    mergeable: 'MERGEABLE' as const,
+  });
+  repo.setPullRequests('open', [
+    pull(7, 'a', 'main'),
+    pull(8, 'b', 'a'),
+    pull(9, 'c', 'b'),
+  ]);
+
+  run(repo, 'export');
+
+  assert.equal(
+    lineAbove(repo, '__b'),
+    '# mirror: b · PR #8 · up to date · only rebased since the last push · PR #9 needs this pushed → git push --force-with-lease origin b',
+  );
+  assert.equal(
+    lineAbove(repo, '__a'),
+    '# mirror: a · PR #7 · up to date · only rebased since the last push · PR #9 needs this pushed → git push --force-with-lease origin a',
+  );
+});
+
 test('export leaves out how a copy differs from origin when origin only holds older versions of its commits and a rebuild comes first', (t) => {
   const repo = makeRepo(t);
   buildStack(repo, [

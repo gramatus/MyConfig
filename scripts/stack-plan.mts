@@ -2822,12 +2822,12 @@ const pushIsOptional = (
   origin: ReturnType<typeof originState>,
   pulls: Map<string, PullRequest> | undefined,
   branch: string,
-  pushClears: number[] = [],
+  pushNeeds: PushNeed[] = [],
 ) =>
   origin?.rebaseOnly === true &&
   pulls !== undefined &&
   !pulls.get(branch)?.conflicting &&
-  !pushClears.length;
+  !pushNeeds.length;
 
 // The reflog finds where a lower copy stood before an amend or rebase rewrote it; the merge-base then falls one rewrite short.
 const forkPointOf = (below: string, extracted: string) => {
@@ -3254,32 +3254,77 @@ const ownCommitsWithSourceVersions = (
     .filter((commit) => !superseded.has(commit.sha))
     .map((commit) => sourceVersionOf.get(commit.sha) ?? commit);
 
-/** True where the PR's head already sits on the local tip of its base, so pushing the base alone makes the PR merge. */
-const clearedByBasePush = (pull: PullRequest) => {
-  if (!branchExists(pull.base)) return false;
-  const remote = remoteOf(pull.base);
+/** True where `head` sits on the local tip of `base`, which origin's `base` lacks. */
+const sitsOnUnpushedBase = (base: string, head: string) => {
+  if (!branchExists(base)) return false;
+  const remote = remoteOf(base);
   return (
     remote !== undefined &&
-    tipOf(pull.base) !== tipOf(remote) &&
-    isAncestor(pull.base, pull.head)
+    tipOf(base) !== tipOf(remote) &&
+    isAncestor(base, head)
   );
 };
 
-/** Conflicting PRs keyed by the base whose push alone clears them. */
-const conflictsClearedByPush = (pulls?: Map<string, PullRequest>) => {
-  const byBase = new Map<string, number[]>();
-  for (const pull of pulls?.values() ?? [])
-    if (pull.conflicting && clearedByBasePush(pull))
-      byBase.set(pull.base, [...(byBase.get(pull.base) ?? []), pull.number]);
+/** True where the PR's head already sits on the local tip of its base, so pushing the base alone makes the PR merge. */
+const clearedByBasePush = (pull: PullRequest) =>
+  sitsOnUnpushedBase(pull.base, pull.head);
+
+/** A PR whose head ends up on a base origin lacks; `conflicts` where it conflicts until that base alone is pushed. */
+type PushNeed = { number: number; conflicts: boolean };
+
+/** Bases that PRs above need pushed, keyed by base, following each PR's chain down while every pushed base sits on an unpushed one. */
+const pushesNeededBelow = (pulls?: Map<string, PullRequest>) => {
+  const byBase = new Map<string, PushNeed[]>();
+  for (const [name, pull] of pulls ?? []) {
+    // A conflicting PR's own push is due anyway, so its local tip is what will sit on the base.
+    let head = clearedByBasePush(pull)
+      ? pull.head
+      : pull.conflicting && branchExists(name)
+        ? name
+        : undefined;
+    let conflicts = pull.conflicting && head === pull.head;
+    let below: PullRequest | undefined = pull;
+    const seen = new Set([name]);
+    while (
+      head !== undefined &&
+      below !== undefined &&
+      !seen.has(below.base) &&
+      sitsOnUnpushedBase(below.base, head)
+    ) {
+      const base: string = below.base;
+      byBase.set(base, [
+        ...(byBase.get(base) ?? []),
+        { number: pull.number, conflicts },
+      ]);
+      seen.add(base);
+      head = base;
+      conflicts = false;
+      below = pulls?.get(base);
+    }
+  }
   return byBase;
 };
 
-const pushClearsPart = (numbers: number[] = []) =>
-  numbers.length
-    ? [
-        `${numbers.length === 1 ? 'PR' : 'PRs'} ${numbers.map((n) => `#${n}`).join(', ')} ${numbers.length === 1 ? 'conflicts' : 'conflict'} until this is pushed`,
-      ]
-    : [];
+const pushNeedsPart = (needs: PushNeed[] = []) => {
+  const listed = (group: PushNeed[], one: string, many: string) =>
+    group.length
+      ? [
+          `${group.length === 1 ? 'PR' : 'PRs'} ${group.map((need) => `#${need.number}`).join(', ')} ${group.length === 1 ? one : many}`,
+        ]
+      : [];
+  return [
+    ...listed(
+      needs.filter((need) => need.conflicts),
+      'conflicts until this is pushed',
+      'conflict until this is pushed',
+    ),
+    ...listed(
+      needs.filter((need) => !need.conflicts),
+      'needs this pushed',
+      'need this pushed',
+    ),
+  ];
+};
 
 /** How a branch or its extracted copy differs from where it should be, and the command that brings it back; export writes it as a comment line. */
 type SyncStatus = { parts: string[]; command?: string };
@@ -3293,7 +3338,7 @@ const mirrorStatus = (
   sourcesBelow: string[],
   sourceCommits: Commit[],
   pulls?: Map<string, PullRequest>,
-  pushClears?: number[],
+  pushNeeds?: PushNeed[],
   sourcesAbove: string[] = [],
   stackAbove: string[] = [],
 ): SyncStatus => {
@@ -3415,7 +3460,7 @@ const mirrorStatus = (
     liftedTo !== undefined ||
     over !== undefined;
   const origin = originState(extracted, copyOriginCommands(extracted), true);
-  const optional = pushIsOptional(origin, pulls, extracted, pushClears);
+  const optional = pushIsOptional(origin, pulls, extracted, pushNeeds);
   // Origin's new work comes into the copy first, the copy's into the source next, and a push goes last.
   const pending = origin?.first
     ? origin.command
@@ -3479,7 +3524,7 @@ const mirrorStatus = (
         ]
       : []),
     ...originParts,
-    ...pushClearsPart(pushClears),
+    ...pushNeedsPart(pushNeeds),
   ];
   return { parts, command };
 };
@@ -5044,7 +5089,7 @@ const stackOriginStatus = (
   branch: string,
   current: string[],
   pulls: Map<string, PullRequest> | undefined,
-  pushClears: number[] | undefined,
+  pushNeeds: PushNeed[] | undefined,
 ): SyncStatus | undefined => {
   if (!branchExists(branch)) return undefined;
   const origin = originState(branch, {
@@ -5053,10 +5098,10 @@ const stackOriginStatus = (
     sameFiles: (remote) => syncCommandFor(branch, remote, current),
   });
   if (!origin) return undefined;
-  if (pushIsOptional(origin, pulls, branch, pushClears))
+  if (pushIsOptional(origin, pulls, branch, pushNeeds))
     return { parts: [REBASE_NOT_PUSHED] };
   return {
-    parts: [...origin.parts, ...pushClearsPart(pushClears)],
+    parts: [...origin.parts, ...pushNeedsPart(pushNeeds)],
     command: origin.command,
   };
 };
@@ -5069,7 +5114,7 @@ const syncStatuses = (
   pulls: Map<string, PullRequest> | undefined,
   wip: string,
 ) => {
-  const pushClears = conflictsClearedByPush(pulls);
+  const pushNeeds = pushesNeededBelow(pulls);
   // A __ branch saved in the order but not yet created by apply has no commits to compare its copy with.
   const sources = branches.filter(
     (branch) => isExtractSource(branch) && branchExists(branch),
@@ -5086,7 +5131,7 @@ const syncStatuses = (
       sources.slice(0, at),
       own.get(branch) ?? [],
       pulls,
-      pushClears.get(extractedNameOf(branch)),
+      pushNeeds.get(extractedNameOf(branch)),
       sources.slice(at + 1),
       [
         ...(current.includes(branch)
@@ -5100,7 +5145,7 @@ const syncStatuses = (
   for (const branch of branches) {
     const status = isExtractSource(branch)
       ? sourceStatus(branch)
-      : stackOriginStatus(branch, current, pulls, pushClears.get(branch));
+      : stackOriginStatus(branch, current, pulls, pushNeeds.get(branch));
     if (status) statuses.set(branch, status);
   }
   return statuses;
