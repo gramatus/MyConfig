@@ -8,14 +8,13 @@ import { fetchedAgo } from './lib/cache.mts';
 import {
   type Activity,
   clockTime,
-  countsByKind,
   KIND_WIDTH,
   KINDS,
   loadDayActivity,
   parseDay,
 } from './lib/day-activity.mts';
 import { repoLabel } from './lib/github-api.mts';
-import { browseGitHub } from './lib/github-browser.mts';
+import { activitySummary, browseGitHub } from './lib/github-browser.mts';
 import {
   failed,
   heading,
@@ -76,16 +75,7 @@ const printByRepo = (activities: Activity[]) => {
 
 const printSummary = (activities: Activity[]) => {
   const repoCount = new Set(activities.map((activity) => activity.repo)).size;
-  console.log(
-    `\n${countsByKind(activities)
-      .map(({ kind, count }) =>
-        paint(
-          KINDS[kind].style,
-          `${count} ${count === 1 ? KINDS[kind].label : KINDS[kind].plural}`,
-        ),
-      )
-      .join(paint('dim', ' · '))}`,
-  );
+  console.log(`\n${activitySummary(activities)}`);
   console.log(
     paint('dim', `${activities.length} events in ${repoCount} repositories`),
   );

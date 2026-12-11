@@ -147,7 +147,7 @@ const reviewStatsLine = (
   ].join(paint('dim', ' · '));
 };
 
-const activitySummary = (activities: Activity[]) =>
+export const activitySummary = (activities: Activity[]) =>
   activities.length === 0
     ? paint('dim', 'nothing yet')
     : countsByKind(activities)
