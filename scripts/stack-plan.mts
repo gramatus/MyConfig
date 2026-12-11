@@ -5070,25 +5070,36 @@ const syncStatuses = (
   wip: string,
 ) => {
   const pushClears = conflictsClearedByPush(pulls);
-  const sources = branches.filter(isExtractSource);
+  // A __ branch saved in the order but not yet created by apply has no commits to compare its copy with.
+  const sources = branches.filter(
+    (branch) => isExtractSource(branch) && branchExists(branch),
+  );
+  const sourceStatus = (branch: string): SyncStatus => {
+    const at = sources.indexOf(branch);
+    if (at < 0)
+      return {
+        parts: [extractedNameOf(branch), `${branch} not created yet`],
+        command: 'stack-plan apply',
+      };
+    return mirrorStatus(
+      branch,
+      sources.slice(0, at),
+      own.get(branch) ?? [],
+      pulls,
+      pushClears.get(extractedNameOf(branch)),
+      sources.slice(at + 1),
+      [
+        ...(current.includes(branch)
+          ? current.slice(current.indexOf(branch) + 1)
+          : []),
+        wip,
+      ],
+    );
+  };
   const statuses = new Map<string, SyncStatus>();
   for (const branch of branches) {
-    const at = sources.indexOf(branch);
     const status = isExtractSource(branch)
-      ? mirrorStatus(
-          branch,
-          sources.slice(0, at),
-          own.get(branch) ?? [],
-          pulls,
-          pushClears.get(extractedNameOf(branch)),
-          sources.slice(at + 1),
-          [
-            ...(current.includes(branch)
-              ? current.slice(current.indexOf(branch) + 1)
-              : []),
-            wip,
-          ],
-        )
+      ? sourceStatus(branch)
       : stackOriginStatus(branch, current, pulls, pushClears.get(branch));
     if (status) statuses.set(branch, status);
   }

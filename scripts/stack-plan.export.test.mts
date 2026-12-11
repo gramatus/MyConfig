@@ -10,6 +10,7 @@ import {
   landOnMain,
   makeRepo,
   pickAbove,
+  placeAbove,
   planPath,
   type Repo,
   type Run,
@@ -165,6 +166,39 @@ test('export names extract on the mirror line of a __ branch with no copy, and e
     lines.indexOf('update-ref refs/heads/__a') < marker &&
       marker < lines.indexOf('update-ref refs/heads/p1'),
     lines.join('\n'),
+  );
+});
+
+test('export names apply on the mirror line of a __ branch saved in the plan but not yet created, where its copy already exists', (t) => {
+  const repo = makeRepo(t);
+  buildStack(repo, [
+    { branch: 'p1', subject: 'add one', files: { 'one.txt': 'one\n' } },
+  ]);
+  const waiting = repo.commit('add b', { 'b.txt': 'b\n' });
+  repo.git('checkout', '-q', '-b', 'b', 'main');
+  repo.commit('add b', { 'b.txt': 'b\n' });
+  repo.git('checkout', '-q', 'wip');
+  editPlan(repo, (lines) =>
+    pickAbove(
+      waiting,
+      '__b',
+    )(
+      placeAbove(
+        lines,
+        'update-ref refs/heads/__b',
+        (line) => line === 'update-ref refs/heads/p1',
+      ),
+    ),
+  );
+  run(repo, 'save');
+
+  run(repo, 'export');
+
+  assert.ok(
+    planLines(repo).includes(
+      '# mirror: b · __b not created yet → stack-plan apply',
+    ),
+    planLines(repo).join('\n'),
   );
 });
 
