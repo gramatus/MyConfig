@@ -56,6 +56,14 @@ local space_menu = {
   { 'sg', 'Search by grep', 'workbench.action.findInFiles' },
   { 'sd', 'Search diagnostics', 'workbench.actions.view.problems' },
   { 's.', 'Recent files', 'workbench.action.openRecent' },
+  { 'g', '+Git' },
+  { 'gy', 'Copy SHA of line commit', 'gitlens.copyShaToClipboard' },
+  { 'gd', 'Diff file with working tree', 'git.openChange' },
+  { 'gp', 'Diff file with previous revision', 'gitlens.diffWithPrevious' },
+  { 'gl', 'Diff line commit with previous', 'gitlens.diffLineWithPrevious' },
+  { 'gi', 'Open staged changes (index)', 'git.viewStagedChanges' },
+  { 'gs', 'Stage change under cursor or selection', 'git.stageSelectedRanges' },
+  { 'gu', 'Unstage change under cursor or selection', 'git.unstageSelectedRanges' },
 }
 
 -- Keys typed straight in Neovim, listed under <Space>k. `map = true` lines are mapped here,
