@@ -126,6 +126,41 @@ map('n', '<Esc>', function()
   clear_search_count()
 end, 'Clear search highlight and count')
 
+-- Answers the review marker on the cursor line with text. Without insert, it moves on to the next marker.
+-- Global so the which-key <Space>m entries can call it through vscode-neovim.lua.
+function _G.answer_review_marker(text, insert)
+  local line = vim.api.nvim_get_current_line()
+  local first, last, underscores
+  for s, marker, e in line:gmatch '()`(_+)`()' do
+    if is_review_marker(marker) then
+      first, last, underscores = s, e - 1, marker
+      break
+    end
+  end
+  if not first then
+    return
+  end
+
+  local row = vim.fn.line '.'
+  vim.api.nvim_set_current_line(line:sub(1, first - 1) .. text .. line:sub(last + 1))
+  if insert then
+    if last == #line then
+      vim.cmd 'startinsert!'
+    else
+      vim.api.nvim_win_set_cursor(0, { row, first - 1 + #text })
+      vim.cmd 'startinsert'
+    end
+    return
+  end
+
+  if not is_review_marker(vim.fn.getreg '/') then
+    vim.fn.setreg('/', '`' .. underscores .. '`')
+  end
+  -- No wrap, so the last answer does not jump back up to the legend.
+  vim.fn.search(vim.fn.getreg '/', 'W')
+  show_search_count()
+end
+
 -- Global so a which-key entry can call it through vscode-neovim.lua.
 function _G.diff_unstaged_file()
   vscode.eval_async [[
@@ -173,6 +208,14 @@ local space_menu = {
   { 'gu', 'Unstage change under cursor or selection', 'git.unstageSelectedRanges' },
   { 'gS', 'Stage whole file', 'git.stage' },
   { 'gU', 'Unstage whole file', 'git.unstage' },
+  { 'm', '+Mark review item' },
+  { 'mf', 'Fix, then next', 'vscode-neovim.lua', args = "_G.answer_review_marker('f')" },
+  { 'md', 'Discuss, then next', 'vscode-neovim.lua', args = "_G.answer_review_marker('d')" },
+  { 'ms', 'Skip, then next', 'vscode-neovim.lua', args = "_G.answer_review_marker('s')" },
+  { 'mF', 'Fix with a note', 'vscode-neovim.lua', args = "_G.answer_review_marker('f: ', true)" },
+  { 'mD', 'Discuss with a note', 'vscode-neovim.lua', args = "_G.answer_review_marker('d: ', true)" },
+  { 'mS', 'Skip with a note', 'vscode-neovim.lua', args = "_G.answer_review_marker('s: ', true)" },
+  { 'mm', 'Note only', 'vscode-neovim.lua', args = "_G.answer_review_marker('', true)" },
   { 't', '+Tab' },
   { 'ta', 'Close all in group', 'workbench.action.closeEditorsInGroup' },
   { 'ts', 'Close saved in group', 'workbench.action.closeUnmodifiedEditors' },
