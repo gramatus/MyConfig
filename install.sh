@@ -98,6 +98,7 @@ done
 ln -srf home/.claude/settings.json ~/.claude/settings.json
 ln -srf home/.claude/CLAUDE.md ~/.claude/CLAUDE.md
 ln -srf home/.claude/logging-config.json ~/.claude/logging-config.json
+ln -srf home/.claude/keybindings.json ~/.claude/keybindings.json
 ln -srf home/.claude/CLAUDE.md ~/.copilot/copilot-instructions.md
 
 echo "############### Installing Neovim ###############"

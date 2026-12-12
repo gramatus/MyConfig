@@ -71,6 +71,7 @@ link_claude_config() {
     link "${personal_claude_dir}/CLAUDE.md" "${HOME}/.claude/CLAUDE.md"
     link "${personal_claude_dir}/settings.json" "${HOME}/.claude/settings.json"
     link "${personal_claude_dir}/logging-config.json" "${HOME}/.claude/logging-config.json"
+    link "${personal_claude_dir}/keybindings.json" "${HOME}/.claude/keybindings.json"
     link "${personal_claude_dir}/guides" "${HOME}/.claude/guides"
     link "${personal_claude_dir}/hooks" "${HOME}/.claude/hooks"
 
