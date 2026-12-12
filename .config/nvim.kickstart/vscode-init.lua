@@ -26,7 +26,8 @@ vim.opt.clipboard = 'unnamedplus'
 
 vim.opt.ignorecase = true
 vim.opt.smartcase = true
-vim.opt.timeoutlen = 300
+-- No which-key under VS Code to hold a pending <leader> sequence, so allow a slower second key.
+vim.opt.timeoutlen = 1000
 
 map('n', '<Esc>', '<Cmd>nohlsearch<CR>', 'Clear search highlight')
 
