@@ -33,3 +33,4 @@ lazy-lock.json
 /.vale/config/vocabularies/*
 !/.vale/config/vocabularies/Repo/
 # <<< agent-harness managed <<<
+*.zip
