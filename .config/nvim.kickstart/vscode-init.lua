@@ -36,6 +36,22 @@ vim.opt.timeoutlen = 1000
 
 map('n', '<Esc>', '<Cmd>nohlsearch<CR>', 'Clear search highlight')
 
+-- Global so a which-key entry can call it through vscode-neovim.lua.
+function _G.diff_unstaged_file()
+  vscode.eval_async [[
+    const git = vscode.extensions.getExtension('vscode.git').exports.getAPI(1);
+    const items = git.repositories
+      .flatMap((repo) => repo.state.workingTreeChanges)
+      .map((change) => ({ label: vscode.workspace.asRelativePath(change.uri), uri: change.uri }));
+    if (!items.length) {
+      vscode.window.showInformationMessage('No unstaged changes');
+      return;
+    }
+    const picked = await vscode.window.showQuickPick(items, { placeHolder: 'Unstaged file to diff' });
+    if (picked) await vscode.commands.executeCommand('git.openChange', picked.uri);
+  ]]
+end
+
 -- Space opens the which-key menu, built from these lines. Each typed character is one menu level,
 -- and a line without a command names a group.
 local space_menu = {
@@ -59,6 +75,7 @@ local space_menu = {
   { 'g', '+Git' },
   { 'gy', 'Copy SHA of line commit', 'gitlens.copyShaToClipboard' },
   { 'gd', 'Diff file with working tree', 'git.openChange' },
+  { 'gf', 'Pick unstaged file to diff', 'vscode-neovim.lua', args = '_G.diff_unstaged_file()' },
   { 'gp', 'Diff file with previous revision', 'gitlens.diffWithPrevious' },
   { 'gl', 'Diff line commit with previous', 'gitlens.diffLineWithPrevious' },
   { 'gi', 'Open staged changes (index)', 'git.viewStagedChanges' },
@@ -108,7 +125,7 @@ local function build_menu()
     end
     local item = { key = path[#path], name = line[2] }
     if line[3] then
-      item.type, item.command = 'command', line[3]
+      item.type, item.command, item.args = 'command', line[3], line.args
     else
       item.type, item.bindings = 'bindings', {}
     end
