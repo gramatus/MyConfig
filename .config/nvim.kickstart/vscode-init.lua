@@ -30,6 +30,14 @@ vim.g.maplocalleader = ' '
 -- Yank and paste through the system clipboard. In WSL the extension routes + to VS Code's.
 vim.opt.clipboard = 'unnamedplus'
 
+-- Flash the yanked text, as the terminal config does.
+vim.api.nvim_create_autocmd('TextYankPost', {
+  group = vim.api.nvim_create_augroup('vscode-highlight-yank', { clear = true }),
+  callback = function()
+    vim.hl.on_yank()
+  end,
+})
+
 vim.opt.ignorecase = true
 vim.opt.smartcase = true
 vim.opt.timeoutlen = 1000
