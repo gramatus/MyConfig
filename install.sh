@@ -217,6 +217,7 @@ if which code > /dev/null 2>&1; then
   echo "############### Ensuring vs code extensions are installed (or at least try to ensure it) ###############"
     code --install-extension "anthropic.claude-code"
     code --install-extension "asvetliakov.vscode-neovim"
+    code --install-extension "VSpaceCode.whichkey"
     code --install-extension "esbenp.prettier-vscode"
     code --install-extension "redhat.vscode-xml"
     code --install-extension "redhat.vscode-yaml"
