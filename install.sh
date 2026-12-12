@@ -130,6 +130,14 @@ if curl -fsSLO https://github.com/tree-sitter/tree-sitter/releases/latest/downlo
 else
     echo "WARNING: tree-sitter CLI download failed"
 fi
+echo "############### Installing stylua CLI (Mason's copy is not on PATH) ###############"
+if curl -fsSLO https://github.com/JohnnyMorganz/StyLua/releases/latest/download/stylua-linux-x86_64.zip; then
+    unzip -oq stylua-linux-x86_64.zip stylua
+    sudo install -m 755 stylua /usr/local/bin/stylua
+    rm stylua stylua-linux-x86_64.zip
+else
+    echo "WARNING: stylua download failed"
+fi
 echo "############### Installing Ripgrep ###############"
 curl -fsSLO https://github.com/BurntSushi/ripgrep/releases/download/13.0.0/ripgrep_13.0.0_amd64.deb
 sudo dpkg -i ripgrep_13.0.0_amd64.deb 2>&1 | grep -Ev "^(Selecting|Preparing|Unpacking|Setting|Processing|\(Reading database)" || true
