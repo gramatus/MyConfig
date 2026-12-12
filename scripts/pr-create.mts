@@ -116,10 +116,18 @@ const summaryDir = join(repoRoot, '.agent-context', 'localhistory');
 const branchSlug = branch.replaceAll('/', '-');
 const firstExisting = (...names: string[]) =>
   names.map((name) => join(summaryDir, name)).find((path) => existsSync(path));
+// The old kind-first names come last, so a file /pr-summary wrote since the rename wins.
 const bodyPath =
-  firstExisting(`PR-BODY-NO-${branchSlug}.md`, `PR-BODY-${branchSlug}.md`) ??
-  fail(`no PR-BODY-${branchSlug}.md in ${summaryDir}; run /pr-summary first.`);
+  firstExisting(
+    `${branchSlug}.pr-body-no.md`,
+    `${branchSlug}.pr-body.md`,
+    `PR-BODY-NO-${branchSlug}.md`,
+    `PR-BODY-${branchSlug}.md`,
+  ) ??
+  fail(`no ${branchSlug}.pr-body.md in ${summaryDir}; run /pr-summary first.`);
 const reviewerPath = firstExisting(
+  `${branchSlug}.pr-comment-no.md`,
+  `${branchSlug}.pr-comment.md`,
   `PR-COMMENT-NO-${branchSlug}.md`,
   `PR-COMMENT-${branchSlug}.md`,
 );
