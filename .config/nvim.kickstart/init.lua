@@ -1052,11 +1052,12 @@ require('lazy').setup({
   },
   { -- Highlight, edit, and navigate code
     'nvim-treesitter/nvim-treesitter',
-    branch = 'master',
+    branch = 'main',
+    lazy = false,
     build = ':TSUpdate',
-    main = 'nvim-treesitter.configs',
-    opts = {
-      ensure_installed = {
+    config = function()
+      local ts = require 'nvim-treesitter'
+      ts.install {
         'bash',
         'c',
         'css',
@@ -1075,15 +1076,36 @@ require('lazy').setup({
         'vim',
         'vimdoc',
         'yaml',
-      },
-      auto_install = true,
-      highlight = { enable = true },
-      indent = { enable = true },
-    },
-    -- There are additional nvim-treesitter modules that you can use to interact
-    -- with nvim-treesitter. You should go explore a few and see what interests you:
-    --
-    --    - Incremental selection: Included, see `:help nvim-treesitter-incremental-selection-mod`
+      }
+
+      local function attach(buf, language)
+        if not vim.api.nvim_buf_is_valid(buf) or not vim.treesitter.language.add(language) then
+          return
+        end
+        vim.treesitter.start(buf, language)
+        vim.bo[buf].indentexpr = "v:lua.require'nvim-treesitter'.indentexpr()"
+      end
+
+      local available = ts.get_available()
+      vim.api.nvim_create_autocmd('FileType', {
+        group = vim.api.nvim_create_augroup('kickstart-treesitter', { clear = true }),
+        callback = function(args)
+          local buf, language = args.buf, vim.treesitter.language.get_lang(args.match)
+          if not language then
+            return
+          end
+          -- Stands in for master's `auto_install`, which `main` dropped.
+          if not vim.tbl_contains(ts.get_installed 'parsers', language) and vim.tbl_contains(available, language) then
+            ts.install(language):await(function()
+              attach(buf, language)
+            end)
+          else
+            attach(buf, language)
+          end
+        end,
+      })
+    end,
+    -- Further treesitter plugins worth a look:
     --    - Show your current context: https://github.com/nvim-treesitter/nvim-treesitter-context
     --    - Treesitter + textobjects: https://github.com/nvim-treesitter/nvim-treesitter-textobjects
   },

@@ -121,6 +121,14 @@ else
     exit 1
 fi
 sudo apt-get install -y -qq unzip # stylua needs unzip to install
+echo "############### Installing tree-sitter CLI (nvim-treesitter builds parsers with it) ###############"
+if curl -fsSLO https://github.com/tree-sitter/tree-sitter/releases/latest/download/tree-sitter-linux-x64.gz; then
+    gunzip -f tree-sitter-linux-x64.gz
+    sudo install -m 755 tree-sitter-linux-x64 /usr/local/bin/tree-sitter
+    rm tree-sitter-linux-x64
+else
+    echo "WARNING: tree-sitter CLI download failed"
+fi
 echo "############### Installing Ripgrep ###############"
 curl -fsSLO https://github.com/BurntSushi/ripgrep/releases/download/13.0.0/ripgrep_13.0.0_amd64.deb
 sudo dpkg -i ripgrep_13.0.0_amd64.deb 2>&1 | grep -Ev "^(Selecting|Preparing|Unpacking|Setting|Processing|\(Reading database)" || true
