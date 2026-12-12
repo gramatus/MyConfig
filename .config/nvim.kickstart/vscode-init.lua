@@ -53,6 +53,26 @@ local function clear_search_count()
   search_count_buf, search_count_pos = nil, nil
 end
 
+-- The finding and optional-item markers in PR review docs, searched bare, as `*` gives them, or wrapped in backticks.
+local function is_review_marker(pattern)
+  local bare = pattern:match '^`(.*)`$' or pattern
+  bare = bare:match '^\\<(_+)\\>$' or bare
+  return bare == ('_'):rep(10) or bare == ('_'):rep(5)
+end
+
+-- Widen a marker search to its backticks, so this jump and every n after it lands on the opening backtick.
+local function land_on_marker_backtick()
+  local pattern = vim.fn.getreg '/'
+  if not is_review_marker(pattern) or pattern:sub(1, 1) == '`' then
+    return
+  end
+  vim.fn.setreg('/', '`' .. pattern .. '`')
+  local row, col = unpack(vim.api.nvim_win_get_cursor(0))
+  if col > 0 and vim.api.nvim_get_current_line():sub(col, col) == '`' then
+    vim.api.nvim_win_set_cursor(0, { row, col - 1 })
+  end
+end
+
 local function show_search_count()
   clear_search_count()
   local ok, count = pcall(vim.fn.searchcount, { maxcount = 999, timeout = 100 })
@@ -62,7 +82,9 @@ local function show_search_count()
   -- An own group, set on each use: the extension clears Comment, and a colorscheme reload clears custom groups.
   vim.api.nvim_set_hl(0, 'VSCodeSearchCount', { fg = '#8a8a8a', italic = true })
   local row = vim.fn.line '.' - 1
-  local text = ('[%d/%d]'):format(count.current, count.total)
+  -- The finding and optional-item markers in PR review docs also match once in the legend, so count from 0 there.
+  local offset = is_review_marker(vim.fn.getreg '/') and 1 or 0
+  local text = ('[%d/%d]'):format(count.current - offset, count.total - offset)
   vim.api.nvim_buf_set_extmark(0, search_ns, row, 0, { virt_text = { { text, 'VSCodeSearchCount' } }, virt_text_pos = 'eol' })
   search_count_buf, search_count_pos = vim.api.nvim_get_current_buf(), vim.api.nvim_win_get_cursor(0)
 end
@@ -70,6 +92,7 @@ end
 for _, key in ipairs { 'n', 'N', '*', '#' } do
   map('n', key, function()
     pcall(vim.cmd, 'normal! ' .. vim.v.count1 .. key)
+    land_on_marker_backtick()
     show_search_count()
   end, 'Search and show match count')
 end
@@ -79,7 +102,10 @@ vim.api.nvim_create_autocmd('CmdlineLeave', {
   pattern = { '/', '?' },
   callback = function()
     if not vim.v.event.abort then
-      vim.schedule(show_search_count)
+      vim.schedule(function()
+        land_on_marker_backtick()
+        show_search_count()
+      end)
     end
   end,
 })
