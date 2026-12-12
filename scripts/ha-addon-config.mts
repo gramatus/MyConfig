@@ -88,7 +88,10 @@ function readOptions(info: unknown): AddonOptions {
 
 /** Returns MyConfig's entries first, in their order, then every other entry already present. */
 function mergeKeepingExisting(required: string[], existing: string[] = []) {
-  return [...required, ...existing.filter((entry) => !required.includes(entry))];
+  return [
+    ...required,
+    ...existing.filter((entry) => !required.includes(entry)),
+  ];
 }
 
 const sameList = (left: string[], right: string[] = []) =>
@@ -108,7 +111,9 @@ try {
     sameList(packages, current.packages) &&
     sameList(initCommands, current.init_commands)
   ) {
-    done('The add-on config already has MyConfig’s packages and init commands.');
+    done(
+      'The add-on config already has MyConfig’s packages and init commands.',
+    );
   } else {
     await callSupervisor(token, '/addons/self/options', {
       options: { ...current, packages, init_commands: initCommands },
