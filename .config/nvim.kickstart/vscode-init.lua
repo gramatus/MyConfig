@@ -42,7 +42,63 @@ vim.opt.ignorecase = true
 vim.opt.smartcase = true
 vim.opt.timeoutlen = 1000
 
-map('n', '<Esc>', '<Cmd>nohlsearch<CR>', 'Clear search highlight')
+-- Search count such as [2/5] as virtual text after the match line, which vscode-neovim draws in the editor.
+local search_ns = vim.api.nvim_create_namespace 'vscode-search-count'
+local search_count_buf, search_count_pos
+
+local function clear_search_count()
+  if search_count_buf and vim.api.nvim_buf_is_valid(search_count_buf) then
+    vim.api.nvim_buf_clear_namespace(search_count_buf, search_ns, 0, -1)
+  end
+  search_count_buf, search_count_pos = nil, nil
+end
+
+local function show_search_count()
+  clear_search_count()
+  local ok, count = pcall(vim.fn.searchcount, { maxcount = 999, timeout = 100 })
+  if not ok or count.total == 0 then
+    return
+  end
+  -- An own group, set on each use: the extension clears Comment, and a colorscheme reload clears custom groups.
+  vim.api.nvim_set_hl(0, 'VSCodeSearchCount', { fg = '#8a8a8a', italic = true })
+  local row = vim.fn.line '.' - 1
+  local text = ('[%d/%d]'):format(count.current, count.total)
+  vim.api.nvim_buf_set_extmark(0, search_ns, row, 0, { virt_text = { { text, 'VSCodeSearchCount' } }, virt_text_pos = 'eol' })
+  search_count_buf, search_count_pos = vim.api.nvim_get_current_buf(), vim.api.nvim_win_get_cursor(0)
+end
+
+for _, key in ipairs { 'n', 'N', '*', '#' } do
+  map('n', key, function()
+    pcall(vim.cmd, 'normal! ' .. vim.v.count1 .. key)
+    show_search_count()
+  end, 'Search and show match count')
+end
+
+vim.api.nvim_create_autocmd('CmdlineLeave', {
+  group = vim.api.nvim_create_augroup('vscode-search-count', { clear = true }),
+  pattern = { '/', '?' },
+  callback = function()
+    if not vim.v.event.abort then
+      vim.schedule(show_search_count)
+    end
+  end,
+})
+
+-- The jump itself fires CursorMoved, so only a move away from the counted position clears it.
+vim.api.nvim_create_autocmd('CursorMoved', {
+  group = 'vscode-search-count',
+  callback = function()
+    local here = { vim.api.nvim_get_current_buf(), vim.api.nvim_win_get_cursor(0) }
+    if search_count_buf and not vim.deep_equal({ search_count_buf, search_count_pos }, here) then
+      clear_search_count()
+    end
+  end,
+})
+
+map('n', '<Esc>', function()
+  vim.cmd.nohlsearch()
+  clear_search_count()
+end, 'Clear search highlight and count')
 
 -- Global so a which-key entry can call it through vscode-neovim.lua.
 function _G.diff_unstaged_file()
