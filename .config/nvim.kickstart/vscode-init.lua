@@ -18,6 +18,12 @@ local function map(mode, lhs, rhs, desc)
   vim.keymap.set(mode, lhs, rhs, { desc = desc })
 end
 
+-- Fixed socket that agents query read-only, per home/.claude/hooks/rules/approve-nvim-queries.ts.
+local socket = vim.fn.stdpath 'state' .. '/vscode.sock'
+vim.fn.mkdir(vim.fn.fnamemodify(socket, ':h'), 'p')
+os.remove(socket)
+pcall(vim.fn.serverstart, socket)
+
 vim.g.mapleader = ' '
 vim.g.maplocalleader = ' '
 
