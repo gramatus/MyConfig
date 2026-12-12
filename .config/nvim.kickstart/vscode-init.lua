@@ -21,6 +21,9 @@ end
 vim.g.mapleader = ' '
 vim.g.maplocalleader = ' '
 
+-- Yank and paste through the system clipboard. In WSL the extension routes + to VS Code's.
+vim.opt.clipboard = 'unnamedplus'
+
 vim.opt.ignorecase = true
 vim.opt.smartcase = true
 vim.opt.timeoutlen = 300

@@ -1,3 +1,9 @@
+-- Inside VS Code (vscode-neovim), load only the VS Code config.
+if vim.g.vscode then
+  dofile(vim.fn.stdpath 'config' .. '/vscode-init.lua')
+  return
+end
+
 -- To enable from MyConfig:
 -- cd ~/.dotfiles/MyConfig
 -- ln -srfn .config/nvim.kickstart ~/.config/nvim
