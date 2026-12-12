@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Links MyConfig into the Home Assistant "Advanced SSH & Web Terminal" add-on (Alpine).
 # Runs from the add-on's init_commands on every start, because /root is rebuilt each time.
-# Packages come from the add-on's `packages` option, not from this script.
+# Packages and init commands reach the add-on's own config through scripts/ha-addon-config.mts.
 set -Eeuo pipefail
 
 MYCONFIG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -76,7 +76,13 @@ link_claude_config() {
     done
 }
 
+update_addon_config() {
+    # A failed Supervisor call at boot must not fail the add-on's start.
+    node "${MYCONFIG_DIR}/scripts/ha-addon-config.mts" || true
+}
+
 link_shell_files
 link_zshrc_local
 link_oh_my_zsh_custom
 link_claude_config
+update_addon_config
