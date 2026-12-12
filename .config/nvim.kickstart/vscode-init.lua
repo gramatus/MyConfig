@@ -91,6 +91,14 @@ local space_menu = {
   { 'gu', 'Unstage change under cursor or selection', 'git.unstageSelectedRanges' },
   { 'gS', 'Stage whole file', 'git.stage' },
   { 'gU', 'Unstage whole file', 'git.unstage' },
+  { 't', '+Tab' },
+  { 'ta', 'Close all in group', 'workbench.action.closeEditorsInGroup' },
+  { 'ts', 'Close saved in group', 'workbench.action.closeUnmodifiedEditors' },
+  { 'ty', 'Copy path', 'workbench.action.files.copyPathOfActiveFile' },
+  { 'tr', 'Copy relative path', 'workbench.action.files.copyRelativePathOfActiveFile' },
+  { 'tp', 'Pin', 'workbench.action.pinEditor' },
+  { 'tu', 'Unpin', 'workbench.action.unpinEditor' },
+  { 'tv', 'Open Markdown preview', 'markdown.showPreview' },
 }
 
 -- Keys typed straight in Neovim, listed under <Space>k. `map = true` lines are mapped here,
