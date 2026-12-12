@@ -64,6 +64,8 @@ local space_menu = {
   { 'gi', 'Open staged changes (index)', 'git.viewStagedChanges' },
   { 'gs', 'Stage change under cursor or selection', 'git.stageSelectedRanges' },
   { 'gu', 'Unstage change under cursor or selection', 'git.unstageSelectedRanges' },
+  { 'gS', 'Stage whole file', 'git.stage' },
+  { 'gU', 'Unstage whole file', 'git.unstage' },
 }
 
 -- Keys typed straight in Neovim, listed under <Space>k. `map = true` lines are mapped here,
