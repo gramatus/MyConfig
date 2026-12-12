@@ -10,6 +10,7 @@
     ".claude/skills/",
     ".cursor/skills/",
     ".cursor/rules/",
+    ".alz-ai/",
     ".agent-context/"
   ]
 }

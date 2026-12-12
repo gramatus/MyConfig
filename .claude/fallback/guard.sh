@@ -14,6 +14,6 @@ fi
 
 bundle="${here}/../hooks/dist/run.mjs"
 if [[ -f "${bundle}" ]]; then
-  exec node "${bundle}"
+  exec node "${bundle}" "$@"
 fi
 exec node "${here}/matcher.mts"

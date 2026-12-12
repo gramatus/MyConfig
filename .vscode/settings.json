@@ -184,6 +184,7 @@
     "cat": true,
     "jq": true,
     "diff": true,
+    "/^comm(\\s|$)/": true,
     "wc": true,
     "head": true,
     "/^tail(\\s|$)/": true,

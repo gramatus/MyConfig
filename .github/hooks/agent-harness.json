@@ -1,0 +1,55 @@
+{
+  "OWNED": "Owned by the agent harness, generated from scripts/managed/hook-registrations.mts, and overwritten on every link.",
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "type": "command",
+        "bash": "bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/fallback/skip-in-cursor.sh\" run.mjs --copilot-native sessionStart",
+        "timeoutSec": 60
+      }
+    ],
+    "userPromptSubmitted": [
+      {
+        "type": "command",
+        "bash": "bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/fallback/skip-in-cursor.sh\" run.mjs --copilot-native userPromptSubmitted",
+        "timeoutSec": 60
+      }
+    ],
+    "preToolUse": [
+      {
+        "type": "command",
+        "bash": "bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/fallback/skip-in-cursor.sh\" guard.sh --copilot-native preToolUse",
+        "timeoutSec": 60
+      }
+    ],
+    "postToolUse": [
+      {
+        "type": "command",
+        "bash": "bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/fallback/skip-in-cursor.sh\" run.mjs --copilot-native postToolUse",
+        "timeoutSec": 60
+      }
+    ],
+    "agentStop": [
+      {
+        "type": "command",
+        "bash": "bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/fallback/skip-in-cursor.sh\" run.mjs --copilot-native agentStop",
+        "timeoutSec": 60
+      }
+    ],
+    "subagentStop": [
+      {
+        "type": "command",
+        "bash": "bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/fallback/skip-in-cursor.sh\" run.mjs --copilot-native subagentStop",
+        "timeoutSec": 60
+      }
+    ],
+    "sessionEnd": [
+      {
+        "type": "command",
+        "bash": "bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/fallback/skip-in-cursor.sh\" run.mjs --copilot-native sessionEnd",
+        "timeoutSec": 60
+      }
+    ]
+  }
+}
