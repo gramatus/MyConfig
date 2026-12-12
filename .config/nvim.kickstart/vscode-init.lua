@@ -1,4 +1,4 @@
--- Neovim config for VS Code, loaded by vscode-neovim via `-u`.
+-- Neovim config for VS Code, loaded by init.lua when vscode-neovim starts Neovim.
 -- VS Code owns the UI, so this file carries editing behaviour only: no plugins,
 -- no display options, no LSP setup. Editor features go through VS Code commands.
 
@@ -32,40 +32,103 @@ vim.opt.clipboard = 'unnamedplus'
 
 vim.opt.ignorecase = true
 vim.opt.smartcase = true
--- No which-key under VS Code to hold a pending <leader> sequence, so allow a slower second key.
 vim.opt.timeoutlen = 1000
 
 map('n', '<Esc>', '<Cmd>nohlsearch<CR>', 'Clear search highlight')
 
--- LSP-ish, mapped to the VS Code equivalents. gd/gD/gF/gH/K/z= come from the
--- extension itself, so they are not repeated here.
-map('n', 'gr', action 'editor.action.goToReferences', 'Goto references')
-map('n', 'gI', action 'editor.action.goToImplementation', 'Goto implementation')
-map('n', '<leader>D', action 'editor.action.goToTypeDefinition', 'Type definition')
-map('n', '<leader>ds', action 'workbench.action.gotoSymbol', 'Document symbols')
-map('n', '<leader>ws', action 'workbench.action.showAllSymbols', 'Workspace symbols')
-map('n', '<leader>rn', action 'editor.action.rename', 'Rename')
-map({ 'n', 'x' }, '<leader>ca', action 'editor.action.quickFix', 'Code action')
-map('n', '<C-k><C-d>', action 'editor.action.formatDocument', 'Format buffer')
+-- Space opens the which-key menu, built from these lines. Each typed character is one menu level,
+-- and a line without a command names a group.
+local space_menu = {
+  { ' ', 'Open editors', 'workbench.action.showAllEditors' },
+  { 'e', 'Explorer', 'workbench.view.explorer' },
+  { 'q', 'Problems panel', 'workbench.actions.view.problems' },
+  { 'D', 'Type definition', 'editor.action.goToTypeDefinition' },
+  { 'c', '+Code' },
+  { 'ca', 'Code action', 'editor.action.quickFix' },
+  { 'r', '+Refactor' },
+  { 'rn', 'Rename', 'editor.action.rename' },
+  { 'd', '+Document' },
+  { 'ds', 'Document symbols', 'workbench.action.gotoSymbol' },
+  { 'w', '+Workspace' },
+  { 'ws', 'Workspace symbols', 'workbench.action.showAllSymbols' },
+  { 's', '+Search' },
+  { 'sf', 'Search files', 'workbench.action.quickOpen' },
+  { 'sg', 'Search by grep', 'workbench.action.findInFiles' },
+  { 'sd', 'Search diagnostics', 'workbench.actions.view.problems' },
+  { 's.', 'Recent files', 'workbench.action.openRecent' },
+}
 
--- Diagnostics
-map('n', '<leader>q', action 'workbench.actions.view.problems', 'Problems panel')
-map('n', ']d', action 'editor.action.marker.next', 'Next diagnostic')
-map('n', '[d', action 'editor.action.marker.prev', 'Previous diagnostic')
+-- Keys typed straight in Neovim, listed under <Space>k. `map = true` lines are mapped here,
+-- the rest come from Vim or the extension. A line without a command is sent to Neovim as keys.
+local direct_keys = {
+  { 'gr', 'Goto references', 'editor.action.goToReferences', map = true },
+  { 'gI', 'Goto implementation', 'editor.action.goToImplementation', map = true },
+  { ']d', 'Next diagnostic', 'editor.action.marker.next', map = true },
+  { '[d', 'Previous diagnostic', 'editor.action.marker.prev', map = true },
+  { '<C-h>', 'Focus left group', 'workbench.action.navigateLeft', map = true },
+  { '<C-l>', 'Focus right group', 'workbench.action.navigateRight', map = true },
+  { '<C-j>', 'Focus group below', 'workbench.action.navigateDown', map = true },
+  { '<C-k>', 'Focus group above', 'workbench.action.navigateUp', map = true },
+  { '<C-k><C-d>', 'Format buffer', 'editor.action.formatDocument', map = true },
+  { '<C-]>', 'Toggle comment' },
+  { 'gd', 'Goto definition', 'editor.action.revealDefinition' },
+  { 'gD', 'Peek definition', 'editor.action.peekDefinition' },
+  { 'gf', 'Goto declaration', 'editor.action.revealDeclaration' },
+  { 'gH', 'Find all references', 'editor.action.referenceSearch.trigger' },
+  { 'gO', 'Document symbols', 'workbench.action.gotoSymbol' },
+  { 'K', 'Hover', 'editor.action.showHover' },
+}
 
--- Pickers, keeping the kickstart <leader>s prefix
-map('n', '<leader>sf', action 'workbench.action.quickOpen', 'Search files')
-map('n', '<leader>sg', action 'workbench.action.findInFiles', 'Search by grep')
-map('n', '<leader>sd', action 'workbench.actions.view.problems', 'Search diagnostics')
-map('n', '<leader>s.', action 'workbench.action.openRecent', 'Recent files')
-map('n', '<leader><leader>', action 'workbench.action.showAllEditors', 'Open editors')
-map('n', '<leader>e', action 'workbench.view.explorer', 'Explorer')
+for _, line in ipairs(direct_keys) do
+  if line.map then
+    map('n', line[1], action(line[3]), line[2])
+  end
+end
 
--- Editor group navigation, replacing the <C-w> window moves
-map('n', '<C-h>', action 'workbench.action.navigateLeft', 'Focus left group')
-map('n', '<C-l>', action 'workbench.action.navigateRight', 'Focus right group')
-map('n', '<C-j>', action 'workbench.action.navigateDown', 'Focus group below')
-map('n', '<C-k>', action 'workbench.action.navigateUp', 'Focus group above')
+local function build_menu()
+  local root = {}
+  for _, line in ipairs(space_menu) do
+    local path = vim.fn.split(line[1], '\\zs')
+    local level = root
+    for i = 1, #path - 1 do
+      local group = vim.iter(level):find(function(item)
+        return item.key == path[i]
+      end)
+      level = group.bindings
+    end
+    local item = { key = path[#path], name = line[2] }
+    if line[3] then
+      item.type, item.command = 'command', line[3]
+    else
+      item.type, item.bindings = 'bindings', {}
+    end
+    table.insert(level, item)
+  end
+
+  local keys = { key = 'k', name = '+Keys outside Space', type = 'bindings', bindings = {} }
+  for _, line in ipairs(direct_keys) do
+    local item = { key = line[1], name = line[2], type = 'command', command = line[3] }
+    if not line[3] then
+      item.command, item.args = 'vscode-neovim.send', line[1]
+    end
+    table.insert(keys.bindings, item)
+  end
+  table.insert(root, keys)
+  return root
+end
+
+-- Written to the global settings only when it changed, so Settings Sync carries it to other machines.
+local synced, err = pcall(function()
+  local menu = build_menu()
+  if not vim.deep_equal(vscode.get_config 'whichkey.bindings', menu) then
+    -- A table value means a list of values here, so name and value both go in lists.
+    vscode.update_config({ 'whichkey.bindings' }, { menu }, 'global')
+  end
+end)
+if not synced then
+  vim.notify('which-key menu not synced: ' .. err, vim.log.levels.ERROR)
+end
+map({ 'n', 'x' }, '<Space>', action 'whichkey.show', 'Which-key menu')
 
 -- Toggle comment with Ctrl+¨ (sends <C-]> on a Norwegian keyboard).
 -- Overrides the extension's <C-]> goto-definition; gd still does that.
