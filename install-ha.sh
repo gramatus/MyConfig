@@ -7,6 +7,11 @@ set -Eeuo pipefail
 MYCONFIG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PERSISTENT_ZSH_CUSTOM_DIR=/data/zsh-custom
 DEVCONTAINERS_THEME_URL=https://raw.githubusercontent.com/devcontainers/features/main/src/common-utils/scripts/devcontainers.zsh-theme
+PERSISTENT_BIN_DIR=/data/bin
+# Same pin as the agent harness's Vale feature, so prose lints the same as on other machines.
+VALE_VERSION=3.24.0
+VALE_SHA256_ARM64=104cbd349279e50c4cb40adb70adf345d93cc4a3a0191f9e68bdccb97086b582
+VALE_SHA256_X86_64=867534ddb678abca7f214bc4706ead0922bd5252ffe8035fc227013f66c8b214
 
 link() {
     local source_path="$1"
@@ -76,6 +81,56 @@ link_claude_config() {
     done
 }
 
+link_claude_json() {
+    if [[ -f "${HOME}/.claude.json" && ! -L "${HOME}/.claude.json" && ! -e /data/.claude.json ]]; then
+        mv "${HOME}/.claude.json" /data/.claude.json
+    fi
+
+    if [[ -e /data/.claude.json ]]; then
+        ln -sf /data/.claude.json "${HOME}/.claude.json"
+    fi
+}
+
+download_vale() {
+    local vale_path="$1"
+    local arch
+    local asset
+    local sha256
+    local work_dir
+
+    arch="$(uname -m)"
+    if [[ "${arch}" == "aarch64" ]]; then
+        asset=Linux_arm64 sha256="${VALE_SHA256_ARM64}"
+    elif [[ "${arch}" == "x86_64" ]]; then
+        asset=Linux_64-bit sha256="${VALE_SHA256_X86_64}"
+    else
+        printf 'install-ha: no pinned Vale for %s\n' "${arch}" >&2
+        return 1
+    fi
+
+    work_dir="$(mktemp -d)" || return 1
+    curl -fsSL -o "${work_dir}/vale.tar.gz" \
+        "https://github.com/vale-cli/vale/releases/download/v${VALE_VERSION}/vale_${VALE_VERSION}_${asset}.tar.gz" \
+        && printf '%s  %s\n' "${sha256}" "${work_dir}/vale.tar.gz" | sha256sum -c - > /dev/null \
+        && tar -xzf "${work_dir}/vale.tar.gz" -C "${work_dir}" vale \
+        && mkdir -p "${PERSISTENT_BIN_DIR}" \
+        && mv "${work_dir}/vale" "${vale_path}"
+    local download_status=$?
+    rm -rf "${work_dir}"
+    return "${download_status}"
+}
+
+link_vale() {
+    local vale_path="${PERSISTENT_BIN_DIR}/vale-${VALE_VERSION}"
+
+    if [[ ! -x "${vale_path}" ]] && ! download_vale "${vale_path}"; then
+        printf 'install-ha: Vale %s could not be installed\n' "${VALE_VERSION}" >&2
+        return 0
+    fi
+
+    ln -sf "${vale_path}" /usr/local/bin/vale
+}
+
 update_addon_config() {
     # A failed Supervisor call at boot must not fail the add-on's start.
     node "${MYCONFIG_DIR}/scripts/ha-addon-config.mts" || true
@@ -85,4 +140,6 @@ link_shell_files
 link_zshrc_local
 link_oh_my_zsh_custom
 link_claude_config
+link_claude_json
+link_vale
 update_addon_config
