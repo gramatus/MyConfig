@@ -222,7 +222,7 @@ local space_menu = {
   { 'ta', 'Close all in group', 'workbench.action.closeEditorsInGroup' },
   { 'ts', 'Close saved in group', 'workbench.action.closeUnmodifiedEditors' },
   { 'ty', 'Copy path', 'workbench.action.files.copyPathOfActiveFile' },
-  { 'tr', 'Copy relative path', 'workbench.action.files.copyRelativePathOfActiveFile' },
+  { 'tr', 'Copy relative path', 'copyRelativeFilePath' },
   { 'tp', 'Pin', 'workbench.action.pinEditor' },
   { 'tu', 'Unpin', 'workbench.action.unpinEditor' },
   { 'tv', 'Open Markdown preview', 'markdown.showPreview' },
