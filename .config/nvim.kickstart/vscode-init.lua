@@ -208,6 +208,8 @@ local space_menu = {
   { 'gu', 'Unstage change under cursor or selection', 'git.unstageSelectedRanges' },
   { 'gS', 'Stage whole file', 'git.stage' },
   { 'gU', 'Unstage whole file', 'git.unstage' },
+  { 'gA', 'Stage all changes in repository', 'git.stageAll' },
+  { 'gR', 'Unstage all changes in repository', 'git.unstageAll' },
   { 'm', '+Mark review item' },
   { 'mf', 'Fix, then next', 'vscode-neovim.lua', args = "_G.answer_review_marker('f')" },
   { 'md', 'Discuss, then next', 'vscode-neovim.lua', args = "_G.answer_review_marker('d')" },
