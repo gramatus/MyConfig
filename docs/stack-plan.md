@@ -47,6 +47,8 @@ To mark the top branches as still in progress, move the unfinished marker line a
 
 To mark the bottom branches as ready to leave the stack, move the waiting marker line below the top of them. A `wait <message>` line right above a branch's `update-ref` notes what it waits for. "Waiting branches" under step 2 has the rest.
 
+To keep `/stack-review` from reporting a finding you keep on purpose, add an `accept <check>: <reason>` line right above the branch's `update-ref`. "Accepted review findings" under step 2 has the rest.
+
 To have the next `apply` pause somewhere with a reminder, add a `stop <message>` line there. Right above a branch's `update-ref`, it pauses at the end of that branch. To pause after a commit that has no line in short mode, add `stop after <sha> <message>` anywhere above the untagged marker. "Stops" under step 2 has the rest.
 
 The usual round is `export`, edit, `preview`, `apply`, `verify`. `save` alone is rarely needed, because `preview` and `apply` both save first.
@@ -175,6 +177,18 @@ Three lines above a branch's `update-ref` say what it waits for:
 - `# needs: <branches>` lists the needs declared with `stack-plan needs`, on any branch. `save` ignores it.
 
 `save` refuses the waiting marker below the untagged marker or the unfinished marker, or listed twice, and a `wait` line with no `update-ref` below it. `mark` forgets the flag, the note and the reason, which `git branch -m` would otherwise carry to the `__` name. It forgets the unfinished flag too, which would otherwise put the unfinished marker above the `__` branch and the waiting marker below it. `unmark` flags each branch it moves back as waiting, because it lands at the bottom of the main stack, where the block sits. Export warns when the flagged branches are not one block above the PR branches and the `__` block, because the next `save` flags every branch between that block and the marker.
+
+#### Accepted review findings
+
+An `accept <check>: <reason>` line right above a branch's `update-ref` records a `/stack-review` finding you keep on purpose, such as a docs branch that describes a policy a higher branch adds. `<check>` is the name of the review check, such as `standing-alone` or `cohesion`, and `<reason>` says what is kept and why. A branch may have several, each on its own line, mixed with its `wait` and `stop` lines:
+
+```text
+wait the review of #41
+accept standing-alone: describes the portal policy ahead of feat/portal-permission-policy, on purpose
+update-ref refs/heads/docs/architecture-standard
+```
+
+`save` stores them in file order as the multi-valued git config key `branch.<name>.stackAccepted`, and export writes them back. Delete a line and save to drop that finding. `git branch -m` carries the key along, and so do `mark` and `unmark`, because a rename leaves the branch's content as it was. `/stack-review` reads the lines and leaves out each finding they cover, and its report counts what it left out. `save` refuses an `accept` with no text, below the untagged marker, or with no `update-ref` below it.
 
 #### Getting back in sync
 

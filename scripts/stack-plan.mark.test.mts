@@ -153,6 +153,23 @@ test('mark forgets the waiting flag, the wait note and the reason, which git bra
   );
 });
 
+test("mark keeps the branch's accepted findings, because its content stays the same", (t) => {
+  const repo = threeBranches(t);
+  repo.git(
+    'config',
+    '--add',
+    'branch.p1.stackAccepted',
+    'cohesion: on purpose',
+  );
+
+  run(repo, 'mark', 'p1');
+
+  assert.equal(
+    repo.git('config', '--get', 'branch.__p1.stackAccepted').trim(),
+    'cohesion: on purpose',
+  );
+});
+
 test('mark forgets the unfinished flag, so the exported plan keeps the waiting marker above the unfinished one and saves', (t) => {
   const repo = threeBranches(t);
   repo.git('config', 'branch.p3.stackUnfinished', 'true');

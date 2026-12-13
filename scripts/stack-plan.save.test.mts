@@ -446,6 +446,69 @@ test("save keeps a wait note above an update-ref as that branch's, and forgets i
   assert.equal(branchConfig(repo, 'p1', 'stackWaitFor'), '');
 });
 
+const accepted = (repo: Repo, branch: string) => {
+  try {
+    return repo
+      .git('config', '--get-all', `branch.${branch}.stackAccepted`)
+      .split('\n')
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+};
+const isP1 = (line: string) => line === 'update-ref refs/heads/p1';
+
+test("save keeps the accept lines above an update-ref, next to a wait, as that branch's accepted findings, and forgets them once the lines are gone", (t) => {
+  const { repo } = waitingCommit(t);
+  editPlan(repo, (lines) =>
+    placeAbove(
+      placeAbove(
+        placeAbove(lines, 'accept cohesion: two topics on purpose', isP1),
+        'wait the review of #12',
+        isP1,
+      ),
+      'accept standing-alone: describes a later policy',
+      isP1,
+    ),
+  );
+
+  const run = saved(repo);
+
+  assert.deepEqual(accepted(repo, 'p1'), [
+    'cohesion: two topics on purpose',
+    'standing-alone: describes a later policy',
+  ]);
+  assert.equal(branchConfig(repo, 'p1', 'stackWaitFor'), 'the review of #12');
+  assert.match(output(run), /1 accepted finding list changed/);
+
+  editPlan(repo, (lines) =>
+    lines.filter((line) => !line.startsWith('accept ')),
+  );
+  saved(repo);
+
+  assert.deepEqual(accepted(repo, 'p1'), []);
+});
+
+test('save refuses an accept that no update-ref follows', (t) => {
+  const { repo, waiting } = waitingCommit(t);
+  refused(
+    repo,
+    waiting,
+    (lines) => placeAbove(lines, 'accept cohesion: on purpose', isMarker),
+    /an accept goes right above an update-ref/,
+  );
+});
+
+test('save refuses an accept with no finding', (t) => {
+  const { repo, waiting } = waitingCommit(t);
+  refused(
+    repo,
+    waiting,
+    (lines) => placeAbove(lines, 'accept', isP1),
+    /accept needs the finding/,
+  );
+});
+
 test('save refuses a wait that no update-ref follows', (t) => {
   const { repo, waiting } = waitingCommit(t);
   refused(

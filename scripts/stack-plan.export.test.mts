@@ -757,6 +757,29 @@ test("export writes the waiting marker after the top waiting branch, with that b
   assert.doesNotMatch(output(exported), /waiting branches are not one block/);
 });
 
+test("export writes each of a branch's accepted findings as an accept line above its update-ref", (t) => {
+  const { repo } = waitingCommit(t);
+  repo.git('config', 'branch.p2.stackWaitFor', 'the review of #12');
+  repo.git(
+    'config',
+    '--add',
+    'branch.p2.stackAccepted',
+    'cohesion: on purpose',
+  );
+  repo.git('config', '--add', 'branch.p2.stackAccepted', 'churn: kept');
+
+  run(repo, 'export');
+
+  const lines = planLines(repo);
+  const at = lines.indexOf('update-ref refs/heads/p2');
+  assert.deepEqual(lines.slice(at - 3, at), [
+    'wait the review of #12',
+    'accept cohesion: on purpose',
+    'accept churn: kept',
+  ]);
+  run(repo, 'save', '-n');
+});
+
 test('export puts a blank line between the waiting and unfinished markers when no branch sits between them', (t) => {
   const { repo } = waitingCommit(t);
   repo.git('config', 'branch.p1.stackWaiting', 'true');

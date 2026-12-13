@@ -646,6 +646,18 @@ const forgetWaiting = (branch: string) => {
     unsetConfig(key(branch));
 };
 
+// Review findings accepted as they are, one value each; mark keeps them, since the branch's content stays the same.
+const acceptedKey = (branch: string) => `branch.${branch}.stackAccepted`;
+const readAccepted = (branch: string) => {
+  try {
+    return git('config', '--get-all', acceptedKey(branch))
+      .split('\n')
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+};
+
 // A stop at a branch's end lives in the branch's config, so git branch -m carries it along like a need.
 const stopKey = (branch: string) => `branch.${branch}.stackStop`;
 type Stops = { branches: Map<string, string>; commits: Map<string, string> };
@@ -5341,6 +5353,7 @@ const exportPlan = () => {
     '# The branches below the unfinished marker are in progress: add new branches above it.',
     '# The branches above the waiting marker, up to the other stacks, are ready to leave the stack.',
     '# wait <message> right above an update-ref notes what that branch waits for.',
+    '# accept <check>: <reason> right above an update-ref records a review finding kept on purpose.',
     ...(full
       ? [
           `# Full mode: every commit since ${base} is listed, and the rebase follows this order.`,
@@ -5426,6 +5439,7 @@ const exportPlan = () => {
       ...(needs.length ? [`# needs: ${needs.join(', ')}`] : []),
       ...(blocked ? [`# blocked: ${blocked}`] : []),
       ...(note ? [`wait ${note}`] : []),
+      ...readAccepted(branch).map((finding) => `accept ${finding}`),
     ];
   };
 
@@ -6027,6 +6041,8 @@ const savePlan = () => {
   let waitingTo: number | undefined;
   const waitNotes = new Map<string, string>();
   let heldWait: { message: string; where: string } | undefined;
+  const acceptedFindings = new Map<string, string[]>();
+  let heldAccepts: { findings: string[]; where: string } | undefined;
   const branchStops = new Map<string, string>();
   const commitStops = new Map<string, string>();
   // The line after a stop places it: an update-ref or the marker makes it that branch's end, a pick the end of the pick above it.
@@ -6079,6 +6095,11 @@ const savePlan = () => {
             `${heldWait.where}: a wait goes right above an update-ref`,
           );
         heldWait = undefined;
+        if (heldAccepts)
+          errors.push(
+            `${heldAccepts.where}: an accept goes right above an update-ref`,
+          );
+        heldAccepts = undefined;
         return;
       }
       if (line === UNFINISHED_MARKER) {
@@ -6162,9 +6183,27 @@ const savePlan = () => {
         else heldWait = { message, where };
         return;
       }
+      if (verb === 'accept') {
+        const finding = line.slice(verb.length).trim();
+        if (pastMarker)
+          errors.push(`${where}: accept below the untagged marker`);
+        else if (!finding)
+          errors.push(
+            `${where}: accept needs the finding, such as: accept standing-alone: describes the policy ahead of its branch`,
+          );
+        else if (heldAccepts) heldAccepts.findings.push(finding);
+        else heldAccepts = { findings: [finding], where };
+        return;
+      }
       if (heldWait && verb !== 'update-ref') {
         errors.push(`${heldWait.where}: a wait goes right above an update-ref`);
         heldWait = undefined;
+      }
+      if (heldAccepts && verb !== 'update-ref') {
+        errors.push(
+          `${heldAccepts.where}: an accept goes right above an update-ref`,
+        );
+        heldAccepts = undefined;
       }
       if (heldStop && verb !== 'update-ref') {
         // The stop note would sit on the outside commit, which the rebase replaces with a copy outside base..wip.
@@ -6194,6 +6233,8 @@ const savePlan = () => {
         heldStop = undefined;
         if (heldWait) waitNotes.set(branch, heldWait.message);
         heldWait = undefined;
+        if (heldAccepts) acceptedFindings.set(branch, heldAccepts.findings);
+        heldAccepts = undefined;
         lastPick = undefined;
       } else if (Object.hasOwn(VERBS, verb)) {
         const kind = amends ? 'amend' : VERBS[verb];
@@ -6269,7 +6310,7 @@ const savePlan = () => {
         }
       } else
         errors.push(
-          `${where}: expected pick, fixup, fixup -C, squash, stop, wait or update-ref, got "${verb}"`,
+          `${where}: expected pick, fixup, fixup -C, squash, stop, wait, accept or update-ref, got "${verb}"`,
         );
     });
 
@@ -6514,6 +6555,24 @@ const savePlan = () => {
   if (waitNotesChanged)
     good(
       `${countOf(waitNotesChanged, 'wait note')} ${dryRun ? 'would change' : 'changed'}`,
+    );
+  let acceptsChanged = 0;
+  for (const branch of updateRefs) {
+    const wanted = acceptedFindings.get(branch) ?? [];
+    const stored = readAccepted(branch);
+    if (wanted.join('\n') === stored.join('\n')) continue;
+    acceptsChanged++;
+    console.log(
+      `${yellow(wanted.length ? 'accept' : 'unaccept')}  ${cyan(branch)}${wanted.length ? `: ${wanted.join('; ')}` : ''}`,
+    );
+    if (dryRun) continue;
+    if (stored.length) git('config', '--unset-all', acceptedKey(branch));
+    for (const finding of wanted)
+      git('config', '--add', acceptedKey(branch), finding);
+  }
+  if (acceptsChanged)
+    good(
+      `${countOf(acceptsChanged, 'accepted finding list')} ${dryRun ? 'would change' : 'changed'}`,
     );
 
   // Export writes every stored stop, by position or by SHA, so one missing from the file was deleted.
