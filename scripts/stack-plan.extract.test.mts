@@ -555,6 +555,50 @@ test('export names extract for a copy below the copy of a need declared since, a
   assert.equal(parentOf(repo, 'd'), tip(repo, 'c'));
 });
 
+/** Copies a and b sit on main apart, c's on b, and c is then declared to need a, whose line c's copy is not on. */
+const needOnOtherLineStack = (t: TestContext) => {
+  const repo = makeRepo(t);
+  buildStack(repo, [
+    { branch: '__a', subject: 'add a', files: { 'a.txt': 'a\n' } },
+    { branch: '__b', subject: 'add b', files: { 'b.txt': 'b\n' } },
+    { branch: '__c', subject: 'edit b', files: { 'b.txt': 'b\nc\n' } },
+  ]);
+  applied(repo);
+  assert.equal(parentOf(repo, 'a'), tip(repo, 'main'));
+  assert.equal(parentOf(repo, 'c'), tip(repo, 'b'));
+  const needs = repo.stackPlan('needs', '__c', '__a', '-b', 'main');
+  assert.equal(needs.status, 0, output(needs));
+  return repo;
+};
+
+test('extract refuses a copy that lacks the copy of a need on another line, and names the needs line that joins them', (t) => {
+  const repo = needOnOtherLineStack(t);
+  const before = tip(repo, 'c');
+
+  const run = repo.stackPlan('extract', '--apply', '-b', 'main');
+
+  assert.equal(run.status, 1, output(run));
+  assert.match(
+    output(run),
+    /__c → c {2}lacks a, which it now needs; .*to join the lines: stack-plan needs __b __a/,
+  );
+  assert.equal(tip(repo, 'c'), before);
+});
+
+test('export names extract for a copy that lacks the copy of a need on another line', (t) => {
+  const repo = needOnOtherLineStack(t);
+
+  const run = repo.stackPlan('export', '-b', 'main');
+
+  assert.equal(run.status, 0, output(run));
+  const lines = readFileSync(planPath(repo), 'utf8').split('\n');
+  const mirror = lines.find((line) => line.startsWith('# mirror: c ')) ?? '';
+  assert.match(
+    mirror,
+    /^# mirror: c · .*lacks a, which it now needs.* → stack-plan extract$/,
+  );
+});
+
 test('extract still names --from-copy for a copy commit the stack holds nowhere, though wip holds the source', (t) => {
   const repo = movedUpStack(t);
   repo.git('checkout', '-q', 'a');

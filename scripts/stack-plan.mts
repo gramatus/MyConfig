@@ -586,6 +586,9 @@ const mergeBaseOf = (one: string, other: string) => {
   if (!answer) throw new Error(`${one} and ${other} share no commit`);
   return answer;
 };
+/** True where `copy` shares none of `need`'s commits above the base, as on another line; an older `need` still counts as held. */
+const holdsNoneOf = (copy: string, need: string) =>
+  isAncestor(mergeBaseOf(need, copy), base);
 // Where the stack leaves the base, so a rebase of the bottom branch keeps the stack off newer base commits.
 const forkOf = (wip: string) => mergeBaseOf(base, wip);
 const forkLabel = (fork: string) =>
@@ -3534,6 +3537,12 @@ const mirrorStatus = (
           )
           .map(extractedNameOf)
           .at(-1);
+  // Any other declared need whose copy the copy lacks, such as one on another line, which extract reports.
+  const lacks = liftedTo
+    ? []
+    : declaredNeeds(source, sourcesBelow)
+        .map(extractedNameOf)
+        .filter((copy) => branchExists(copy) && holdsNoneOf(extracted, copy));
   if (
     sourceVersionOf.size &&
     !unpaired.length &&
@@ -3570,6 +3579,7 @@ const mirrorStatus = (
     onOldCopy ||
     onOldBase ||
     liftedTo !== undefined ||
+    lacks.length > 0 ||
     over !== undefined;
   const origin = originState(extracted, copyOriginCommands(extracted), true);
   const optional = pushIsOptional(origin, pulls, extracted, pushNeeds);
@@ -3585,6 +3595,7 @@ const mirrorStatus = (
           chained ||
           onOldCopy ||
           liftedTo ||
+          lacks.length ||
           over
         ? 'stack-plan extract'
         : onOldBase
@@ -3607,6 +3618,7 @@ const mirrorStatus = (
     ...(chained ? [`on a missing ${chained.on}`] : []),
     ...(onOldCopy ? [`on an old ${on}`] : []),
     ...(liftedTo ? [`on ${on}, below ${liftedTo}, which it now needs`] : []),
+    ...(lacks.length ? [`lacks ${lacks.join(', ')}, which it now needs`] : []),
     ...(over ? [`on ${over}, whose source sits above it`] : []),
     ...(onOldBase ? [`on an old ${base}`] : []),
     ...(pull?.conflicting
@@ -3704,6 +3716,12 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
     for (const file of replay.files) console.log(`    ${file}`);
   };
   const groupOf = new Map(groups.map(({ owner, group }) => [owner, group]));
+  // --apply moves lower copies during the run, so a need is checked against where its copy stood before.
+  const tipsBefore = new Map(
+    sources
+      .filter((source) => branchExists(extractedNameOf(source)))
+      .map((source) => [source, tipOf(extractedNameOf(source))]),
+  );
   const sitsOn = copiesSitOn(sources);
   const sourceOfCopy = (copy: string | undefined) =>
     sources.find((source) => extractedNameOf(source) === copy);
@@ -3896,6 +3914,27 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
         needsLower ||
         needsHigher ||
         over !== undefined;
+      // A need's copy the copy lacks and no rebuild above brings in, such as one on another line, would leave it red in CI.
+      const lacking = (groupOf.get(source) ?? []).filter((member) => {
+        const needTip = tipsBefore.get(member);
+        return (
+          member !== source &&
+          needTip !== undefined &&
+          !landedCopies.has(extractedNameOf(member)) &&
+          holdsNoneOf(oldTip, needTip)
+        );
+      });
+      if (lacking.length && !rebuildsOnBase && !movedOn) {
+        findings++;
+        const reason =
+          (lifted ?? targetOf(source)).problem ??
+          blockerOf.get(source) ??
+          'extract does not move it there';
+        bad(
+          `${label}  lacks ${lacking.map(extractedNameOf).join(', ')}, which it now needs; ${reason}`,
+        );
+        return;
+      }
       if (!missing.length && !rebuildsOnBase && !movedOn && !replaces) {
         good(`${label}  up to date`);
         return;
