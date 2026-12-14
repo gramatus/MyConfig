@@ -459,7 +459,7 @@ const repoRoot = () => (root ??= git('rev-parse', '--show-toplevel').trim());
 const planPath = () =>
   join(repoRoot(), '.agent-context/active-work-context/stackplan.txt');
 const currentBranch = () => git('symbolic-ref', '--short', 'HEAD').trim();
-const tipOf = (ref: string) => git('rev-parse', '--verify', ref).trim();
+const tipOf = (ref: string) => gitCached('rev-parse', '--verify', ref).trim();
 
 const gitSucceeds = (...args: string[]) => {
   try {
@@ -1345,8 +1345,15 @@ const subjectOf = (sha: string) => ({
   subject: gitQuiet('show', '-s', '--format=%s', sha).trim(),
 });
 
-const messageOf = (sha: string) =>
-  messageText(gitQuiet('log', '-1', '--format=%B', sha));
+const messageBySha = new Map<string, ReturnType<typeof messageText>>();
+const messageOf = (sha: string) => {
+  let message = messageBySha.get(sha);
+  if (message === undefined) {
+    message = messageText(gitQuiet('log', '-1', '--format=%B', sha));
+    messageBySha.set(sha, message);
+  }
+  return message;
+};
 
 const oneLine = (commit: { sha: string; subject: string }) =>
   commitLine(commit).trim();
