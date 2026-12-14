@@ -3288,7 +3288,12 @@ const apartReason = (
   return `needs ${apart.join(', ')}, which the line of copies it would sit on leaves out; to join the lines: stack-plan needs ${higher} ${lower}`;
 };
 
-const copyCommit = (sha: string, tree: string, parent: string) => {
+const copyCommit = (
+  sha: string,
+  tree: string,
+  parent: string,
+  { signed = true } = {},
+) => {
   const [name, email, date, message] = gitQuiet(
     'show',
     '-s',
@@ -3296,9 +3301,10 @@ const copyCommit = (sha: string, tree: string, parent: string) => {
     sha,
   ).split('\0');
   // commit-tree ignores commit.gpgSign, and -S fails without a signing key.
+  const signing = signed ? ['-S'] : [];
   return execFileSync(
     'git',
-    ['commit-tree', '-S', tree, '-p', parent, '-F', '-'],
+    ['commit-tree', ...signing, tree, '-p', parent, '-F', '-'],
     {
       input: `${message.trimEnd()}\n`,
       encoding: 'utf8',
@@ -3316,15 +3322,31 @@ const copyCommit = (sha: string, tree: string, parent: string) => {
 type ExtractReplay =
   { ok: true; tip: string } | { ok: false; commit: Commit; files: string[] };
 
+// Signing costs seconds a commit, so replays stay unsigned until a branch is moved to one.
+const unsignedReplays = new Set<string>();
+const signedReplayOf = new Map<string, string>();
+
 // Writes real commits, and stops at the first conflict rather than guessing past it.
 const replayOnto = (commits: Commit[], start: string): ExtractReplay => {
   let tip = start;
   for (const commit of commits) {
     const merged = mergeTree(`${commit.sha}^`, tip, commit.sha);
     if (!merged.ok) return { ok: false, commit, files: merged.files };
-    tip = copyCommit(commit.sha, merged.tree, tip);
+    tip = copyCommit(commit.sha, merged.tree, tip, { signed: false });
+    unsignedReplays.add(tip);
   }
   return { ok: true, tip };
+};
+
+const signedVersionOf = (sha: string): string => {
+  if (!unsignedReplays.has(sha)) return sha;
+  let signed = signedReplayOf.get(sha);
+  if (!signed) {
+    const parent = signedVersionOf(tipOf(`${sha}^`));
+    signed = copyCommit(sha, treeOf(sha), parent);
+    signedReplayOf.set(sha, signed);
+  }
+  return signed;
 };
 
 const copyOriginCommands = (extracted: string): OriginCommands => ({
@@ -4177,6 +4199,7 @@ const extractBranches = (apply: boolean, landedOnly = false) => {
   }
   // An empty old value makes update-ref refuse a branch created since the check, and a SHA one moved since.
   for (const move of moves) {
+    move.tip = signedVersionOf(move.tip);
     git(
       'update-ref',
       '-m',
