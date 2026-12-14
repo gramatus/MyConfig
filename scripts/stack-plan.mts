@@ -1166,11 +1166,21 @@ const replaceFiles = (tree: string, commit: string, files: string[]) => {
   return run('write-tree').trim();
 };
 
+type PickResult = {
+  tree?: string;
+  failed?: Extract<Merge, { ok: false }>;
+  takenWhole: string[];
+  next?: string;
+};
+// Keyed on the commit's parent, the state it lands on and the pick, so replays sharing a prefix reuse it.
+const pickResultsByStep = new Map<string, PickResult>();
+
 // Replays the planned picks in memory, resolving each conflict to the pick's side so later ones are found too.
 const simulateRebase = (
   sequence: Replay[],
   start: string,
   wip: string,
+  { untilFirstConflict = false } = {},
 ): Simulation => {
   if (verbose) {
     console.error(
@@ -1199,14 +1209,23 @@ const simulateRebase = (
   let state = start;
   let parent = start;
   for (const [index, { commit, fold }] of sequence.entries()) {
-    let merged = mergeTree(`${commit.sha}^`, state, commit.sha);
-    if (!merged.ok) {
+    const commitParent = fold ? parent : state;
+    const step = `${commitParent} ${state} ${commit.sha}`;
+    let pickResult = pickResultsByStep.get(step);
+    if (!pickResult) {
+      const merged = mergeTree(`${commit.sha}^`, state, commit.sha);
+      pickResult = merged.ok
+        ? { tree: merged.tree, takenWhole: [] }
+        : { failed: merged, takenWhole: [] };
+      pickResultsByStep.set(step, pickResult);
+    }
+    if (pickResult.failed) {
       const before = sequence.slice(0, index).map((replay) => replay.commit);
-      const { files, tree, messages } = merged;
+      const { files, tree, messages } = pickResult.failed;
       const assumed = conflicts.some((earlier) =>
         earlier.files.some((file) => files.includes(file)),
       );
-      const conflict: Conflict = {
+      conflicts.push({
         at: index,
         commit,
         files,
@@ -1214,28 +1233,39 @@ const simulateRebase = (
         messages,
         before,
         assumed,
-        takenWhole: [],
-      };
-      conflicts.push(conflict);
-      merged = mergeTree(`${commit.sha}^`, state, commit.sha, ['-X', 'theirs']);
-      if (!merged.ok) {
-        conflict.takenWhole = merged.files;
-        merged = {
-          ok: true,
-          tree: replaceFiles(merged.tree, commit.sha, merged.files),
+        takenWhole: pickResult.takenWhole,
+      });
+      if (untilFirstConflict)
+        return {
+          picks: index,
+          conflicts,
+          sameTree: false,
+          tip: state,
+          tipAfterPick,
         };
+      if (!pickResult.tree) {
+        const theirs = mergeTree(`${commit.sha}^`, state, commit.sha, [
+          '-X',
+          'theirs',
+        ]);
+        if (theirs.ok) pickResult.tree = theirs.tree;
+        else {
+          pickResult.takenWhole.push(...theirs.files);
+          pickResult.tree = replaceFiles(theirs.tree, commit.sha, theirs.files);
+        }
       }
     }
-    if (!fold) parent = state;
-    state = gitQuiet(
+    pickResult.next ??= gitQuiet(
       'commit-tree',
-      merged.tree,
+      pickResult.tree!,
       '-p',
-      parent,
+      commitParent,
       '-m',
       'stack-plan preview',
       '--no-gpg-sign',
     ).trim();
+    parent = commitParent;
+    state = pickResult.next;
     tipAfterPick.push(state);
   }
   return {
@@ -1269,10 +1299,27 @@ const conflictSize = (tree: string, file: string) => {
   return { regions, lines };
 };
 
+const changedFilesBySha = new Map<string, string[]>();
+const changedFilesOf = (sha: string) => {
+  let files = changedFilesBySha.get(sha);
+  if (!files) {
+    files = fileList(
+      gitQuiet(
+        'diff-tree',
+        '-r',
+        '--root',
+        '--no-commit-id',
+        '--name-only',
+        sha,
+      ),
+    );
+    changedFilesBySha.set(sha, files);
+  }
+  return files;
+};
+
 const changesAny = (sha: string, files: string[]) =>
-  fileList(
-    gitQuiet('diff-tree', '-r', '--root', '--no-commit-id', '--name-only', sha),
-  ).some((file) => files.includes(file));
+  changedFilesOf(sha).some((file) => files.includes(file));
 
 // Every name a file had in commits since `base`, because a path match misses a commit that changed it before a rename.
 const namesSince = (base: string, sha: string, file: string) => [
@@ -3065,26 +3112,21 @@ const standaloneGroup = (
     group.push(...needs.filter((need) => !group.includes(need)));
   }
   const directNeeds = [...declared, ...copyNeeds(branch, branches)];
-  const replaysClean = (members: string[]) =>
-    !simulateRebase(
-      replaysOf(commitsOfBranches(stack, members)),
-      tipOf(base),
-      wip,
-    ).conflicts.length;
+  const baseTip = tipOf(base);
+  const firstConflictOf = (members: string[]) =>
+    simulateRebase(replaysOf(commitsOfBranches(stack, members)), baseTip, wip, {
+      untilFirstConflict: true,
+    }).conflicts.at(0);
   const fixed = [...group];
   for (;;) {
-    const [conflict] = simulateRebase(
-      replaysOf(commitsOfBranches(stack, group)),
-      tipOf(base),
-      wip,
-    ).conflicts;
+    const conflict = firstConflictOf(group);
     if (!conflict) {
       // A conflict adds every branch below that touches its files, so drop each one the replay can do without.
       for (const added of branches.filter(
         (b) => group.includes(b) && !fixed.includes(b),
       )) {
         const without = group.filter((b) => b !== added);
-        if (replaysClean(without)) group = without;
+        if (!firstConflictOf(without)) group = without;
       }
       return {
         group: branches.filter((b) => group.includes(b)),
@@ -4473,11 +4515,9 @@ const extractableBranches = () => {
       ...commitsOf(stayingAbove),
       ...pending,
     ];
-    const [conflict] = simulateRebase(
-      replaysOf(sequence),
-      start,
-      wip,
-    ).conflicts;
+    const [conflict] = simulateRebase(replaysOf(sequence), start, wip, {
+      untilFirstConflict: true,
+    }).conflicts;
     if (!conflict) return;
     const where = branchOfSha.get(conflict.commit.sha) ?? wip;
     return `${where} conflicts after the move (${conflict.files.join(', ')})`;
