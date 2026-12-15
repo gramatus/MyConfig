@@ -599,6 +599,43 @@ test('export names extract for a copy that lacks the copy of a need on another l
   );
 });
 
+test('extract drops a copy commit moved down to a lower __ branch, though a branch above the source rewrote its lines since', (t) => {
+  const repo = makeRepo(t);
+  repo.commit('initial', { 'README.md': 'readme\n' });
+  repo.git('checkout', '-q', '-b', 'wip');
+  repo.commit('add lower', { 'lower.txt': 'lower\n' });
+  repo.git('branch', '__lower');
+  repo.commit('add upper', { 'upper.txt': 'upper\n' });
+  repo.commit('add flag', { 'flag.txt': 'flag\n' });
+  repo.git('branch', '__upper');
+  repo.commit('rewrite flag', { 'flag.txt': 'flag, rewritten\n' });
+  repo.git('branch', 'later');
+  repo.commit('wip notes', { 'notes.txt': 'notes\n' });
+  applied(repo);
+  repo.git('checkout', '-q', '--detach', 'main');
+  repo.commit('add lower', { 'lower.txt': 'lower\n' });
+  repo.commit('add flag', { 'flag.txt': 'flag\n' });
+  repo.git('branch', '-f', '__lower', 'HEAD');
+  repo.commit('add upper', { 'upper.txt': 'upper\n' });
+  repo.git('branch', '-f', '__upper', 'HEAD');
+  repo.commit('rewrite flag', { 'flag.txt': 'flag, rewritten\n' });
+  repo.git('branch', '-f', 'later', 'HEAD');
+  repo.commit('wip notes', { 'notes.txt': 'notes\n' });
+  repo.git('checkout', '-q', '-B', 'wip');
+
+  const run = applied(repo);
+
+  assert.doesNotMatch(output(run), /--from-copy/);
+  assert.equal(
+    repo.git('log', '--format=%s', 'main..lower').trim(),
+    'add flag\nadd lower',
+  );
+  assert.equal(
+    repo.git('log', '--format=%s', 'lower..upper').trim(),
+    'add upper',
+  );
+});
+
 test('extract still names --from-copy for a copy commit the stack holds nowhere, though wip holds the source', (t) => {
   const repo = movedUpStack(t);
   repo.git('checkout', '-q', 'a');

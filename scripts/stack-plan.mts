@@ -2730,13 +2730,10 @@ const heldBySource = (shas: string[], source: string) =>
  * @returns undefined where none holds them, as for a review fix pushed to the copy.
  */
 const holdersOf = (shas: string[], tips: string[]) => {
-  const top = tips[tips.length - 1];
   const holders = new Map<string, string>();
   for (const sha of shas) {
-    // wip holds the whole stack, so a commit it lacks is rejected for one merge.
-    const holder = heldBySource([sha], top)
-      ? tips.find((tip) => heldBySource([sha], tip))
-      : undefined;
+    // Each tip is tested: a branch above the holder can rewrite the commit's lines, so wip may lack what a lower tip holds.
+    const holder = tips.find((tip) => heldBySource([sha], tip));
     if (holder) holders.set(sha, holder);
   }
   if (holders.size === shas.length) return holders;
@@ -2744,9 +2741,10 @@ const holdersOf = (shas: string[], tips: string[]) => {
   const ordered = [...shas].sort((a, b) => (isAncestor(a, b) ? -1 : 1));
   const from = `${ordered[0]}^`;
   const to = ordered[ordered.length - 1];
-  if (!tipHoldsChange(from, to, top)) return undefined;
-  const holder = tips.find((tip) => tipHoldsChange(from, to, tip)) as string;
-  return new Map(shas.map((sha) => [sha, holder] as const));
+  const holder = tips.find((tip) => tipHoldsChange(from, to, tip));
+  return holder
+    ? new Map(shas.map((sha) => [sha, holder] as const))
+    : undefined;
 };
 
 const supersededLine = (sha: string, source: string) =>
