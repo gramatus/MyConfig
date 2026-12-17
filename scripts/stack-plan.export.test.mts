@@ -448,6 +448,38 @@ test('export never takes a local main behind origin for a base whose push the PR
   assert.doesNotMatch(lineAbove(repo, '__a'), /push of main/);
 });
 
+test("export never says a conflict clears once the PR's base is pushed where the local base is only behind origin", (t) => {
+  const repo = makeRepo(t);
+  buildStack(repo, [
+    { branch: '__a', subject: 'add a', files: { 'a.txt': 'a\n' } },
+  ]);
+  repo.addOrigin();
+  run(repo, 'extract', '--apply');
+  repo.git('push', '-q', '-u', 'origin', 'main', 'a');
+  landOnMain(repo, 'unrelated', { 'other.txt': 'other\n' });
+  repo.git('push', '-q', 'origin', 'main');
+  repo.git('branch', '-f', 'main', 'main~1');
+  repo.setPullRequests('open', [
+    {
+      number: 7,
+      headRefName: 'a',
+      headRefOid: tip(repo, 'a'),
+      baseRefName: 'main',
+      mergedAt: '',
+      mergeCommit: null,
+      mergeable: 'CONFLICTING',
+    },
+  ]);
+
+  const exported = repo.stackPlan('export', '-b', 'origin/main');
+
+  assert.equal(exported.status, 0, output(exported));
+  assert.equal(
+    lineAbove(repo, '__a'),
+    '# mirror: a · PR #7 · on an old origin/main · conflicts with main · own commits up to date → stack-plan extract --rebase',
+  );
+});
+
 test('export leaves out how a copy differs from origin when origin only holds older versions of its commits and a rebuild comes first', (t) => {
   const repo = makeRepo(t);
   buildStack(repo, [
