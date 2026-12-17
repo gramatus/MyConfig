@@ -3366,10 +3366,11 @@ const ownCommitsWithSourceVersions = (
     .filter((commit) => !superseded.has(commit.sha))
     .map((commit) => sourceVersionOf.get(commit.sha) ?? commit);
 
+/** True where origin's copy lacks the branch's local tip; a branch only behind origin is not unpushed. */
 const isUnpushed = (branch: string) => {
   if (!branchExists(branch)) return false;
   const remote = remoteOf(branch);
-  return remote !== undefined && tipOf(branch) !== tipOf(remote);
+  return remote !== undefined && !isAncestor(branch, remote);
 };
 
 /** True where `head` sits on the local tip of `base`, which origin's `base` lacks. */
