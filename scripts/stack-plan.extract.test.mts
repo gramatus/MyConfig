@@ -1028,6 +1028,54 @@ test('extract rebuilds on main a copy left on a squash-merged branch whose lines
   assert.equal(repo.git('show', 'a:g.txt'), 'three\n');
 });
 
+/** Copy `a` sits on 'lower', whose squash on main carries a review fix the copy lacks, so no content check finds it landed. */
+const onReviewedSquash = (t: TestContext) => {
+  const repo = makeRepo(t);
+  repo.commit('initial', { 'g.txt': 'one\n' });
+  repo.git('checkout', '-q', '-b', 'a');
+  repo.commit('lower', { 'g.txt': 'two\n' });
+  repo.commit('add a', { 'a.txt': 'a\n' });
+  repo.git('checkout', '-q', 'main');
+  const squash = repo.commit('lower (#1)', { 'g.txt': 'two, reviewed\n' });
+  repo.git('checkout', '-q', '-b', 'wip');
+  repo.commit('add a', { 'a.txt': 'a\n' });
+  repo.git('branch', '__a');
+  repo.commit('wip notes', { 'notes.txt': 'notes\n' });
+  repo.addOrigin();
+  return { repo, squash };
+};
+
+test("extract rebuilds on main a copy left on commits whose PR GitHub lists as merged, though main's version of them differs", (t) => {
+  const { repo, squash } = onReviewedSquash(t);
+  repo.setPullRequests('merged', [
+    {
+      number: 1,
+      headRefName: 'lower',
+      headRefOid: '1'.repeat(40),
+      baseRefName: 'main',
+      mergedAt: '2026-12-17T12:00:00Z',
+      mergeCommit: { oid: squash },
+      commits: [{ oid: '2'.repeat(40), messageHeadline: 'lower' }],
+    },
+  ]);
+
+  const run = applied(repo);
+
+  assert.match(output(run), /__a → a {2}rebuilt on main, off landed commits/);
+  assert.equal(parentOf(repo, 'a'), squash);
+  assert.equal(repo.git('show', 'a:g.txt'), 'two, reviewed\n');
+});
+
+test('extract leaves a copy on commits main holds in another version alone, as a finding, while GitHub lists no merged PR holding them', (t) => {
+  const { repo } = onReviewedSquash(t);
+  const before = tip(repo, 'a');
+
+  const run = repo.stackPlan('extract', '--apply', '-b', 'main');
+
+  assert.doesNotMatch(output(run), /off landed commits/);
+  assert.equal(tip(repo, 'a'), before);
+});
+
 test('extract rebuilds a copy on main onto the copy of a lower __ branch its source has since come to need', (t) => {
   const repo = standaloneStack(t);
   applied(repo);

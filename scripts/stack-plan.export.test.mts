@@ -448,6 +448,39 @@ test('export never takes a local main behind origin for a base whose push the PR
   assert.doesNotMatch(lineAbove(repo, '__a'), /push of main/);
 });
 
+test('export shows a copy on commits whose PR GitHub lists as merged as on landed commits, though main holds another version of them', (t) => {
+  const repo = makeRepo(t);
+  repo.commit('initial', { 'g.txt': 'one\n' });
+  repo.git('checkout', '-q', '-b', 'a');
+  repo.commit('lower', { 'g.txt': 'two\n' });
+  repo.commit('add a', { 'a.txt': 'a\n' });
+  repo.git('checkout', '-q', 'main');
+  const squash = repo.commit('lower (#1)', { 'g.txt': 'two, reviewed\n' });
+  repo.git('checkout', '-q', '-b', 'wip');
+  repo.commit('add a', { 'a.txt': 'a\n' });
+  repo.git('branch', '__a');
+  repo.commit('wip notes', { 'notes.txt': 'notes\n' });
+  repo.addOrigin();
+  repo.setPullRequests('merged', [
+    {
+      number: 1,
+      headRefName: 'lower',
+      headRefOid: '1'.repeat(40),
+      baseRefName: 'main',
+      mergedAt: '2026-12-17T12:00:00Z',
+      mergeCommit: { oid: squash },
+      commits: [{ oid: '2'.repeat(40), messageHeadline: 'lower' }],
+    },
+  ]);
+
+  run(repo, 'export');
+
+  assert.equal(
+    lineAbove(repo, '__a'),
+    '# mirror: a · no PR · on landed commits · own commits up to date → stack-plan extract',
+  );
+});
+
 test("export never says a conflict clears once the PR's base is pushed where the local base is only behind origin", (t) => {
   const repo = makeRepo(t);
   buildStack(repo, [

@@ -3013,7 +3013,11 @@ const landedForkOf = (
   while (start > 0 && isOwn(line[start - 1].sha)) start--;
   if (start === 0 || start === line.length) return undefined;
   const landedTip = line[start - 1].sha;
-  return landedInBase(fork, landedTip) ? landedTip : undefined;
+  // GitHub's word settles it where the base edited the same lines again after the merge, which the content check cannot see past.
+  return landedInBase(fork, landedTip) ||
+    landedOnGitHub(fork, line.slice(0, start))
+    ? landedTip
+    : undefined;
 };
 
 // True where some base commit since fork holds fork..tip, so a later base commit that edits the same lines again does not hide the landing.
@@ -5141,16 +5145,23 @@ const pullRequests = (
   return pullRequestsByState.get(state);
 };
 
-const listPullRequests = (
-  state: 'open' | 'merged',
-): Map<string, PullRequest> | undefined => {
-  let origin: string;
+/** The owner/name of origin on GitHub, or undefined where there is no origin. */
+const originSlug = () => {
   try {
-    origin = git('remote', 'get-url', 'origin').trim();
+    return git('remote', 'get-url', 'origin')
+      .trim()
+      .replace(/\.git$/, '')
+      .replace(/^.*github\.com[:/]/, '');
   } catch {
     return undefined;
   }
-  const slug = origin.replace(/\.git$/, '').replace(/^.*github\.com[:/]/, '');
+};
+
+const listPullRequests = (
+  state: 'open' | 'merged',
+): Map<string, PullRequest> | undefined => {
+  const slug = originSlug();
+  if (!slug) return undefined;
   const fields = [
     '--json',
     'number,headRefName,headRefOid,baseRefName,mergedAt,mergeCommit,mergeable',
@@ -5194,6 +5205,73 @@ const listPullRequests = (
   return pulls;
 };
 const openPullRequests = () => pullRequests('open');
+
+type MergedPullCommit = { sha: string; subject: string };
+
+const mergedPullCommitsSince = new Map<
+  string,
+  MergedPullCommit[] | undefined
+>();
+
+/** The commits of every PR merged into the base since `day`, as GitHub lists them, or undefined when gh cannot list them; asks gh once per day per run. */
+const mergedPullCommits = (day: string) => {
+  if (!mergedPullCommitsSince.has(day))
+    mergedPullCommitsSince.set(day, listMergedPullCommits(day));
+  return mergedPullCommitsSince.get(day);
+};
+
+const listMergedPullCommits = (day: string): MergedPullCommit[] | undefined => {
+  const slug = originSlug();
+  if (!slug) return undefined;
+  const result = spawnSync(
+    'gh',
+    [
+      'pr',
+      'list',
+      '--repo',
+      slug,
+      '--state',
+      'merged',
+      '--search',
+      `merged:>=${day}`,
+      '--limit',
+      '200',
+      '--json',
+      'number,mergeCommit,commits',
+    ],
+    { encoding: 'utf8' },
+  );
+  if (result.status !== 0) return undefined;
+  const rows = JSON.parse(result.stdout) as {
+    mergeCommit: { oid: string } | null;
+    commits?: { oid: string; messageHeadline: string }[];
+  }[];
+  return rows
+    .filter((row) => row.mergeCommit && isAncestor(row.mergeCommit.oid, base))
+    .flatMap((row) => row.commits ?? [])
+    .map(({ oid, messageHeadline }) => ({
+      sha: oid,
+      subject: messageHeadline,
+    }));
+};
+
+/** True where GitHub lists every commit of `run` in a PR merged into the base since `fork`, by SHA or by a subject unique on both sides. */
+const landedOnGitHub = (fork: string, run: Commit[]) => {
+  const day = gitQuiet('log', '-1', '--format=%cs', fork).trim();
+  const merged = mergedPullCommits(day);
+  if (!merged?.length) return false;
+  const shas = new Set(merged.map(({ sha }) => sha));
+  const count = (subjects: string[], subject: string) =>
+    subjects.filter((other) => other === subject).length;
+  const runSubjects = run.map(({ subject }) => subject);
+  const mergedSubjects = merged.map(({ subject }) => subject);
+  return run.every(
+    ({ sha, subject }) =>
+      shas.has(sha) ||
+      (count(runSubjects, subject) === 1 &&
+        count(mergedSubjects, subject) === 1),
+  );
+};
 
 /** The merged PR of a __ branch's copy, when it merged after the copy was made; review fixes and rebases change the head SHA. */
 const mergedCopyPull = (

@@ -26,6 +26,7 @@ export type PullRequestRow = {
   mergedAt: string;
   mergeCommit: { oid: string } | null;
   mergeable?: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN';
+  commits?: { oid: string; messageHeadline: string }[];
 };
 
 export type Repo = {
